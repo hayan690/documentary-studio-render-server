@@ -1,0 +1,18 @@
+name: Inspect progress display source
+on:
+  push:
+    branches: [debug/session-inspection]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== MOBILE PROGRESS ==="
+          grep -n -B5 -A12 -E 'progress|cloud\.phase|cloud\.message' /tmp/appsrc/src/components/MobileStudioView.tsx | head -180 || true
+          echo "=== DESKTOP PROGRESS ==="
+          grep -n -B5 -A12 -E 'progress|cloud\.phase|cloud\.message' /tmp/appsrc/src/components/StudioView.tsx 2>/dev/null | head -100 || true
+          echo "=== EXPORT STATUS IN MOBILE ==="
+          grep -n -B6 -A12 -E 'onStartExport|Export MP4|Render on server|onCloudRender' /tmp/appsrc/src/components/MobileStudioView.tsx | head -140 || true
