@@ -27,7 +27,7 @@ const downloadPattern = /  const handleCloudDownload = \(\) => \{[\s\S]*?\n  \};
 if (downloadPattern.test(app)) app = app.replace(downloadPattern, `  const handleCloudDownload = async () => {\n    if (!cloud.jobId) return;\n    try {\n      const response = await fetch(cloudResultUrl({ ...cloudCfg, url: window.location.origin, token: '' }, cloud.jobId), { credentials: 'same-origin' });\n      if (!response.ok) throw new Error('Download failed (' + response.status + ').');\n      downloadBlob('documentary-' + cloud.jobId.slice(0, 6) + '.mp4', await response.blob());\n      say('Video downloaded.');\n    } catch (error) { say(error instanceof Error ? error.message : 'Download failed.', true); }\n  };\n  const handleCloudForget`);
 const exportMarker = "  const startMp4Export = async () => {\n    if (playing || exporting) return;";
 if (!app.includes(exportMarker)) throw new Error('Could not find main MP4 export handler.');
-app = app.replace(exportMarker, exportMarker + "\n    await handleCloudRender();\n    return;");
+// Keep the main Export button on the original manual/local MP4 export path. Cloud rendering remains available separately.
 fs.writeFileSync(appPath, app);
 
 const mobilePath = path.join(root, 'src/components/MobileStudioView.tsx');
