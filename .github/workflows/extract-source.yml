@@ -15,15 +15,18 @@ jobs:
         with:
           ref: inspect-and-fix-image-loading
           fetch-depth: 0
-      - name: Extract frontend source archive
+      - name: Extract frontend source and exact Docker render-server archive
         run: |
           mkdir -p extracted-source
           unzip -o "documentary-studio-source (2).zip" -d extracted-source
           find extracted-source -maxdepth 3 -type f | head -200
+          mkdir -p extracted-render-server
+          unzip -o "documentary-studio-render-server-fixed.zip" -d extracted-render-server
+          find extracted-render-server -maxdepth 4 -type f | head -200
       - name: Commit extracted source on repair branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add extracted-source
+          git add extracted-source extracted-render-server
           git commit -m "Extract frontend source for repair" || echo "No source changes"
           git push origin inspect-and-fix-image-loading
