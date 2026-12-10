@@ -1,0 +1,36 @@
+name: Inspect export source
+on:
+  push:
+    branches: [inspect-export-fix]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect bundled source
+        run: |
+          set -e
+          mkdir -p /tmp/srv /tmp/app
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/srv
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/app
+          echo "=== SERVER FILES ==="
+          find /tmp/srv -maxdepth 3 -type f
+          echo "=== APP FILES ==="
+          find /tmp/app -maxdepth 4 -type f | head -100
+          echo "=== SERVER AUTH AND API ==="
+          grep -RniE "RENDER_TOKEN|X-Token|auth|/api/render/jobs|DATA_DIR|WORKERS" /tmp/srv --include='*.js' --include='*.mjs' | head -300 || true
+          echo "=== CLOUD RENDER MODULE ==="
+          sed -n '1,260p' /tmp/app/src/lib/cloudRender.ts
+          echo "=== APP EXPORT REFERENCES ==="
+          grep -nE "handleCloudRender|startMp4Export|cloudCfg|cloud\.jobId|notification|Notification" /tmp/app/src/App.tsx | head -180
+          echo "=== MOBILE CLOUD SETTINGS REFERENCES ==="
+          grep -nE "cloudCfg|token|server|render on server|Cloud Render|Render on server" /tmp/app/src/components/MobileStudioView.tsx | head -200
+      - uses: actions/upload-artifact@v4
+        with:
+          name: export-source-inspection
+          path: |
+            /tmp/srv
+            /tmp/app/src/lib/cloudRender.ts
+            /tmp/app/src/App.tsx
+            /tmp/app/src/components/MobileStudioView.tsx
+          retention-days: 1
