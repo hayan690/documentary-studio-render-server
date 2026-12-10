@@ -1,4 +1,4 @@
-name: Inspect render implementation
+name: Inspect exact deployed server
 on:
   push:
     branches: [debug/session-inspection]
@@ -10,13 +10,10 @@ jobs:
       - shell: bash
         run: |
           set -euo pipefail
-          rm -rf _server_source
-          mkdir -p /tmp/srv _server_source
           unzip -q documentary-studio-render-server-fixed.zip -d /tmp/srv
-          find /tmp/srv -maxdepth 3 -type f -print
-          cp -R /tmp/srv/. _server_source/
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add _server_source
-          git commit -m "Extract deployed render server source for session repair [skip ci]" || exit 0
-          git push
+          echo "=== SERVER AUTH AND SESSION ==="
+          grep -n -B25 -A80 -E 'async function authenticate|api/session|function corsHeaders|const corsHeaders|api/render/jobs' /tmp/srv/render-server.mjs
+          echo "=== ALL SERVER ROUTES ==="
+          grep -n -E 'api/|const m =|const sub =|send\(res, 404' /tmp/srv/render-server.mjs
+          echo "=== FULL SERVER SOURCE ==="
+          cat /tmp/srv/render-server.mjs
