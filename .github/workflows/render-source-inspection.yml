@@ -7,14 +7,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect app render integration
+      - name: Inspect cloud render wiring
         run: |
           mkdir -p /tmp/appsrc
           unzip -oq "documentary-studio-source (2).zip" -d /tmp/appsrc
-          for f in /tmp/appsrc/src/lib/cloudRender.ts /tmp/appsrc/src/serverRender.ts /tmp/appsrc/server/README.md /tmp/appsrc/src/types/studio.ts; do
-            if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
-          done
-          echo "=== APP EXPORT CALLS ==="
-          grep -n -A90 -B20 'startMp4Export' /tmp/appsrc/src/App.tsx | head -150
-          echo "=== APP EXPORT IMPORTS ==="
-          grep -n -E 'cloudRender|serverRender|exportConstantFpsMp4|startMp4Export' /tmp/appsrc/src/App.tsx | head -80
+          echo "=== CLOUD SYMBOLS ==="
+          grep -n -i -E 'cloud|server render|render on server|submitCloudJob|cloudHealth|loadSavedJob' /tmp/appsrc/src/App.tsx | head -180
+          echo "=== APP IMPORTS AND STATE ==="
+          sed -n '1,180p' /tmp/appsrc/src/App.tsx
+          sed -n '300,460p' /tmp/appsrc/src/App.tsx
+          echo "=== CLOUD HANDLERS ==="
+          sed -n '1280,1410p' /tmp/appsrc/src/App.tsx
+          echo "=== CLOUD UI ==="
+          grep -n -B12 -A35 -i 'cloud' /tmp/appsrc/src/App.tsx | tail -260
