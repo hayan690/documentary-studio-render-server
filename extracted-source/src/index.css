@@ -1,0 +1,73 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --studio-bg: #0c0e15;
+    --studio-panel: #141824;
+    --studio-raise: #1c2233;
+    --studio-fg: #f3f4f6;
+    --studio-mute: #9ca3af;
+    --studio-line: #2a334a;
+    --studio-accent: #ffc700;
+    --studio-on-accent: #0c0e15;
+    --studio-warn: #ff5555;
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--studio-bg);
+    color: var(--studio-fg);
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Fortnite tactical gaming UI touches */
+.fortnite-card {
+  background: linear-gradient(135deg, #141824 0%, #0e121c 100%);
+  border: 1px solid rgba(255, 199, 0, 0.3);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.fortnite-button {
+  background: linear-gradient(135deg, #ffc700 0%, #e5b000 100%);
+  color: #0c0e15;
+  font-weight: 800;
+  border: 1px solid #ffe066;
+  box-shadow: 0 0 15px rgba(255, 199, 0, 0.4);
+  transition: all 0.15s ease;
+}
+
+.fortnite-button:hover:not(:disabled) {
+  filter: brightness(1.1);
+  box-shadow: 0 0 25px rgba(255, 199, 0, 0.65);
+  transform: translateY(-1px);
+}
+
+/* Custom subtle scrollbars for dark editing suite */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0c0e15;
+}
+::-webkit-scrollbar-thumb {
+  background: #2a334a;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4b6b;
+}
