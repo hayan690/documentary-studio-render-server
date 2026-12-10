@@ -12,6 +12,16 @@ jobs:
           set -e
           mkdir -p /tmp/appsrc
           unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== CLOUD CONFIG HEAD ==="
+          nl -ba /tmp/appsrc/src/lib/cloudRender.ts | sed -n '1,75p'
+          echo "=== EXPORT PROGRESS UI ==="
+          grep -n -B8 -A18 -E 'cloud\.progress|cloud\.phase|cloud\.message|onCloudRender|handleCloudRender' /tmp/appsrc/src/components/MobileStudioView.tsx | head -220 || true
+          echo "=== SERVER ROUTE IMPLEMENTATION ==="
+          nl -ba /tmp/appsrc/server/render-server.mjs | sed -n '1,210p'
+          echo "=== PATCH APP SCRIPT ==="
+          nl -ba patch-app.mjs | sed -n '1,260p'
+          echo "=== PATCH SERVER SCRIPT ==="
+          nl -ba patch-server.mjs | sed -n '1,260p'
           echo "=== CLOUD MODULE ==="
           nl -ba /tmp/appsrc/src/lib/cloudRender.ts | sed -n '55,260p'
           echo "=== APP RENDER HANDLER ==="
