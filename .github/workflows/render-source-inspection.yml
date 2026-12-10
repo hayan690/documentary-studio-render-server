@@ -1,21 +1,23 @@
-name: Render source inspection
+name: Verify live Documentary Studio
 on:
   push:
     branches: [main]
 jobs:
-  inspect:
+  verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Inspect app build and mobile render UI
+      - name: Verify app, render API and CORS
         run: |
-          mkdir -p /tmp/appsrc
-          unzip -oq "documentary-studio-source (2).zip" -d /tmp/appsrc
-          echo "=== BUILD SCRIPT ==="
-          cat /tmp/appsrc/build.mjs
-          echo "=== MOBILE CLOUD RENDER UI ==="
-          grep -n -B15 -A55 -i -E 'onCloudRender|cloud.phase|Render on server|server render|cloudTestMsg' /tmp/appsrc/src/components/MobileStudioView.tsx | head -360
-          echo "=== MOBILE EXPORT BUTTONS ==="
-          grep -n -B15 -A35 -E 'onStartExport|Create video|Export video|MP4' /tmp/appsrc/src/components/MobileStudioView.tsx | head -260
-          echo "=== NOTES ==="
-          cat /tmp/appsrc/NOTES.md
+          set -e
+          BASE="https://documentary-studio-render-server-production.up.railway.app"
+          echo "=== APP ROOT ==="
+          curl -fsS -D /tmp/app-headers "$BASE/" -o /tmp/app.html
+          head -n 1 /tmp/app-headers
+          grep -o '<title>[^<]*</title>' /tmp/app.html | head -1
+          echo "=== HEALTH ==="
+          curl -fsS "$BASE/api/health"
+          echo
+          echo "=== CORS PREFLIGHT ==="
+          curl -sS -i -X OPTIONS -H "Origin: $BASE" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: x-token,content-type" "$BASE/api/render/jobs" | head -12
+          echo "=== RENDER PAGE ==="
+          curl -fsS "$BASE/render/render.html" | head -c 120
