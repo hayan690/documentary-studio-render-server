@@ -1,23 +1,21 @@
-name: Render connectivity check
+name: Render source inspection
 on:
   push:
     branches: [main]
 jobs:
-  check:
+  inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Test public health and CORS preflight
+      - uses: actions/checkout@v4
+      - name: Inspect app build and mobile render UI
         run: |
-          echo "=== HEALTH ==="
-          curl -sS -i --max-time 20 "https://documentary-studio-render-server-production.up.railway.app/api/health"
-          echo
-          echo "=== PREFLIGHT ==="
-          curl -sS -i --max-time 20 -X OPTIONS \
-            -H "Origin: https://ai.studio" \
-            -H "Access-Control-Request-Method: POST" \
-            -H "Access-Control-Request-Headers: x-token,content-type" \
-            "https://documentary-studio-render-server-production.up.railway.app/api/render/jobs"
-          echo
-          echo "=== UNAUTHENTICATED AUTH CHECK ==="
-          curl -sS -i --max-time 20 \
-            "https://documentary-studio-render-server-production.up.railway.app/api/render/jobs/0000000000000000"
+          mkdir -p /tmp/appsrc
+          unzip -oq "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== BUILD SCRIPT ==="
+          cat /tmp/appsrc/build.mjs
+          echo "=== MOBILE CLOUD RENDER UI ==="
+          grep -n -B15 -A55 -i -E 'onCloudRender|cloud.phase|Render on server|server render|cloudTestMsg' /tmp/appsrc/src/components/MobileStudioView.tsx | head -360
+          echo "=== MOBILE EXPORT BUTTONS ==="
+          grep -n -B15 -A35 -E 'onStartExport|Create video|Export video|MP4' /tmp/appsrc/src/components/MobileStudioView.tsx | head -260
+          echo "=== NOTES ==="
+          cat /tmp/appsrc/NOTES.md
