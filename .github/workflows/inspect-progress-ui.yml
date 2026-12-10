@@ -1,4 +1,4 @@
-name: Inspect progress UI
+name: Inspect render implementation
 on:
   push:
     branches: [debug/session-inspection]
@@ -11,12 +11,15 @@ jobs:
         run: |
           set -eu
           unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
-          echo "=== SOURCE FILE CHECK ==="
-          test -d /tmp/appsrc/src
-          find /tmp/appsrc/src -maxdepth 3 -type f | sort | head -100
-          echo "=== CLOUD PROGRESS UI ==="
-          grep -n -B10 -A25 -E 'cloud\.progress|cloud\.phase|cloud\.message|p\.cloud' /tmp/appsrc/src/components/MobileStudioView.tsx || true
-          echo "=== LOCAL EXPORT UI ==="
-          grep -n -B10 -A15 -E 'p\.progress|progress\*100|progress \* 100|Exporting|onStartExport' /tmp/appsrc/src/components/MobileStudioView.tsx || true
-          echo "=== ERROR STRINGS ==="
-          grep -RIn -E 'Server render failed|Render failed|failed.*render|Server session failed' /tmp/appsrc/src /tmp/appsrc/server 2>/dev/null || true
+          echo "=== CLOUD RENDER CLIENT ==="
+          cat /tmp/appsrc/src/lib/cloudRender.ts
+          echo "=== SERVER RENDER CLIENT ==="
+          cat /tmp/appsrc/src/serverRender.ts
+          echo "=== APP CLOUD HANDLERS ==="
+          grep -n -B35 -A100 -E 'onCloudRender|cloudRender|cloudCfg|onCloudTest' /tmp/appsrc/src/App.tsx
+          echo "=== SERVER ROUTES ==="
+          find /tmp/appsrc/server -maxdepth 3 -type f -print 2>/dev/null || true
+          grep -RIn -E 'api/session|render/jobs|session|job' /tmp/appsrc/server /tmp/appsrc 2>/dev/null | head -500
+          echo "=== PATCH SCRIPTS ==="
+          cat patch-app.mjs
+          cat patch-server.mjs
