@@ -1,0 +1,22 @@
+name: Inspect packaged render API
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-render-package.yml"
+  workflow_dispatch:
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract API route definitions
+        run: |
+          unzip -l documentary-studio-render-server-fixed.zip
+          unzip -p documentary-studio-render-server-fixed.zip render-server.mjs > /tmp/render-server.mjs
+          echo "=== PACKAGE METADATA ==="
+          unzip -p documentary-studio-render-server-fixed.zip package.json || true
+          echo "=== ROUTE DEFINITIONS ==="
+          grep -nE 'app\.(get|post|put|delete|patch)|router\.(get|post|put|delete|patch)|/api/' /tmp/render-server.mjs | head -250
+          echo "=== AUTH AND UPLOAD HANDLERS ==="
+          grep -nE 'RENDER_TOKEN|Authorization|multipart|upload|job|result|status|cancel|start' /tmp/render-server.mjs | head -250
