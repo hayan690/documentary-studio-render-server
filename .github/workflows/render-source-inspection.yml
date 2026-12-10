@@ -7,8 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Print render source
+      - name: Inspect app source archive
         run: |
-          unzip -p documentary-studio-render-server-fixed.zip render-server.mjs
-          echo "=== BROWSER RENDERER SOURCE ==="
-          unzip -p documentary-studio-render-server-fixed.zip public/render.js
+          unzip -l "documentary-studio-source (2).zip"
+          mkdir -p /tmp/appsrc
+          unzip -oq "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== FILES ==="
+          find /tmp/appsrc -maxdepth 4 -type f | sort | head -160
+          for f in /tmp/appsrc/App.tsx /tmp/appsrc/lib/exporter.ts /tmp/appsrc/exporter.ts /tmp/appsrc/server.ts /tmp/appsrc/types/studio.ts /tmp/appsrc/package.json /tmp/appsrc/.env.example; do
+            if [ -f "$f" ]; then echo "=== $f ==="; sed -n '1,180p' "$f"; fi
+          done
