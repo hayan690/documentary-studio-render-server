@@ -1,0 +1,29 @@
+name: Extract exact render server bundle
+on:
+  push:
+    branches: [inspect-and-fix-image-loading]
+    paths:
+      - ".github/workflows/extract-render-server.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: inspect-and-fix-image-loading
+          fetch-depth: 0
+      - name: Extract exact server archive used by Dockerfile
+        run: |
+          mkdir -p extracted-render-server
+          unzip -o "documentary-studio-render-server-fixed.zip" -d extracted-render-server
+          find extracted-render-server -maxdepth 4 -type f | head -200
+      - name: Commit extracted server source on repair branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add extracted-render-server
+          git commit -m "Extract exact render server source for repair" || echo "No source changes"
+          git push origin inspect-and-fix-image-loading
