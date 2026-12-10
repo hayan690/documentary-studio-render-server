@@ -25,6 +25,15 @@ let app = fs.readFileSync(appPath, 'utf8');
 app = app.replace("    if (!cloudCfg.url.trim()) {\n      say('Enter your render server address first.', true);\n      return;\n    }", "    // Hosted Documentary Studio always uses its own same-origin render server.\n    if (!cloudCfg.url.trim()) handleCloudCfg({ url: window.location.origin, token: '' });");
 const downloadPattern = /  const handleCloudDownload = \(\) => \{[\s\S]*?\n  \};\n  const handleCloudForget/;
 if (downloadPattern.test(app)) app = app.replace(downloadPattern, `  const handleCloudDownload = async () => {\n    if (!cloud.jobId) return;\n    try {\n      const response = await fetch(cloudResultUrl({ ...cloudCfg, url: window.location.origin, token: '' }, cloud.jobId), { credentials: 'same-origin' });\n      if (!response.ok) throw new Error('Download failed (' + response.status + ').');\n      downloadBlob('documentary-' + cloud.jobId.slice(0, 6) + '.mp4', await response.blob());\n      say('Video downloaded.');\n    } catch (error) { say(error instanceof Error ? error.message : 'Download failed.', true); }\n  };\n  const handleCloudForget`);
+const imageWorkerStart = "    const bgWorker = async () => {\n      while (cur < todo.length) {";
+const imageWorkerEnd = "    await Promise.all([bgWorker(), bgWorker(), bgWorker(), bgWorker()]);";
+if (!app.includes(imageWorkerStart) || !app.includes(imageWorkerEnd)) {
+  throw new Error('Could not find the image preview worker block; refusing an unsafe partial patch.');
+}
+app = app.replace(imageWorkerStart, "    const bgWorker = async () => {\n      while (cur < todo.length && !cancelLoadRef.current) {");
+app = app.replace("if (finished % 100 === 0 || finished === todo.length) flush();", "if (finished % 20 === 0 || finished === todo.length || cancelLoadRef.current) flush();");
+app = app.replace("if (finished % 25 === 0 || finished === todo.length) {", "if (finished % 5 === 0 || finished === todo.length) {");
+app = app.replace(imageWorkerEnd, "    // Decode fewer images at once on phones to prevent Android memory/CPU spikes with 600+ files.\n    const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);\n    const previewWorkers = isPhone ? 1 : 2;\n    await Promise.all(Array.from({ length: previewWorkers }, () => bgWorker()));");
 const exportMarker = "  const startMp4Export = async () => {\n    if (playing || exporting) return;";
 if (!app.includes(exportMarker)) throw new Error('Could not find main MP4 export handler.');
 // Keep the main Export button on the original manual/local MP4 export path. Cloud rendering remains available separately.
