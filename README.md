@@ -1,54 +1,27 @@
-# Documentary Studio Render Server
+# Documentary Studio — App and Render Server
 
-This repository contains the packaged render-server source and a root Dockerfile that extracts and builds it automatically.
+The existing Documentary Studio editor is served from the same Railway service as its background render API.
 
-## Build
+## Open the app
 
-The root Dockerfile:
-- extracts `documentary-studio-render-server-fixed.zip`
-- installs Node dependencies and Playwright Chromium
-- installs FFmpeg and required fonts
-- starts `render-server.mjs`
+https://documentary-studio-render-server-production.up.railway.app/
 
-The ZIP is intentionally kept in the repository as the source package used by the Docker build.
+## Background rendering
 
-## Required production configuration
+- The main MP4 export sends the project to the server instead of rendering on the Android phone.
+- The server queues and renders the job independently; closing the app after upload finishes does not stop the render.
+- Reopen the app to check the saved job and download the finished MP4.
+- The app uses the same Railway origin for the render API, avoiding the previous cross-origin connection problem.
+- The Railway `RENDER_TOKEN` must be entered once in Export → Render on server. It is stored in the app's local browser storage and is sent in the `X-Token` header.
+- Downloads fetch the MP4 with the authenticated header; the token is not placed in the download URL.
 
-Set these environment variables in the hosting dashboard:
+## Current deployment limits
 
-- `FIREBASE_PROJECT_ID`: the exact Firebase project ID used by Documentary Studio. This enables Firebase ID-token verification and per-user job ownership.
-- `DATA_DIR`: set to the mounted persistent disk path, for example `/data/jobs`.
-- `WORKERS`: start with `1`; increase only after checking available CPU and RAM.
-- `ALLOWED_ORIGINS`: comma-separated app web origins if browser CORS restrictions are needed.
-
-Do not use `RENDER_TOKEN` for a multi-user production app. That compatibility mode shares one identity and does not isolate user accounts.
-
-## Persistent storage is required
-
-Attach a persistent disk/volume and mount it at `/data` (or configure `DATA_DIR` to the provider's mount path). Without persistent storage, uploaded assets and finished renders can disappear when the host replaces or restarts the container.
+- Authentication is currently in legacy shared-token mode. It does not provide per-user job isolation; do not treat this deployment as a multi-user production service.
+- `DATA_DIR` currently uses temporary storage. Jobs and finished videos can be lost if the service restarts or is redeployed. A persistent volume is required for durable storage.
+- The service is configured with one render worker to limit memory and CPU use.
+- The app, health endpoint, render page, and browser CORS preflight have been checked. A complete end-to-end MP4 render using a real project still needs a user-side test.
 
 ## Health check
 
-Use:
-
-```
-GET /api/health
-```
-
-The health response reports whether authentication is required and whether per-user isolation is enabled.
-
-## App integration still required
-
-The Android app must attach a fresh Firebase ID token to every render API request:
-
-```
-Authorization: Bearer <Firebase ID token>
-```
-
-This includes job creation, asset/spec upload, start, status polling, cancellation, and result download. The token must come from the currently signed-in Firebase user; never send a client-supplied UID as proof of identity.
-
-## Important status
-
-The server package has passed syntax and API smoke checks. A full MP4 render and a live hosting deployment have not yet been verified. The app-to-server authentication and upload integration must also be completed before the complete workflow is ready.
-
-<!-- temporary workflow trigger 7 -->
+`GET /api/health` reports server readiness and the active authentication mode.
