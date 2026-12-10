@@ -9,17 +9,14 @@ jobs:
       - uses: actions/checkout@v4
       - shell: bash
         run: |
-          set -eu
-          unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
-          echo "=== CLOUD RENDER CLIENT ==="
-          cat /tmp/appsrc/src/lib/cloudRender.ts
-          echo "=== SERVER RENDER CLIENT ==="
-          cat /tmp/appsrc/src/serverRender.ts
-          echo "=== APP CLOUD HANDLERS ==="
-          grep -n -B35 -A100 -E 'onCloudRender|cloudRender|cloudCfg|onCloudTest' /tmp/appsrc/src/App.tsx
-          echo "=== SERVER ROUTES ==="
-          find /tmp/appsrc/server -maxdepth 3 -type f -print 2>/dev/null || true
-          grep -RIn -E 'api/session|render/jobs|session|job' /tmp/appsrc/server /tmp/appsrc 2>/dev/null | head -500
-          echo "=== PATCH SCRIPTS ==="
-          cat patch-app.mjs
-          cat patch-server.mjs
+          set -euo pipefail
+          rm -rf _server_source
+          mkdir -p /tmp/srv _server_source
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/srv
+          find /tmp/srv -maxdepth 3 -type f -print
+          cp -R /tmp/srv/. _server_source/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add _server_source
+          git commit -m "Extract deployed render server source for session repair [skip ci]" || exit 0
+          git push
