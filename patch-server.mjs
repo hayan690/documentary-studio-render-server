@@ -1,172 +1,74 @@
 import fs from 'node:fs';
-
 const file = process.argv[2] || '/app/render-server.mjs';
 let source = fs.readFileSync(file, 'utf8');
 
-function replaceOnce(needle, replacement, label) {
-  if (!source.includes(needle)) {
-    if (source.includes(replacement)) return;
-    throw new Error('Render server patch marker missing: ' + label);
+function requestOrigin(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return host ? proto + '://' + host : '';
+}
+function isSameOrigin(req) {
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin) return origin === requestOrigin(req);
+  return req.headers['sec-fetch-site'] === 'same-origin';
+}
+function cookieValue(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const item = part.trim(); const at = item.indexOf('=');
+    if (at > 0 && item.slice(0, at) === name) return decodeURIComponent(item.slice(at + 1));
   }
-  source = source.replace(needle, replacement);
+  return '';
+}
+function sessionSignature(id) {
+  return crypto.createHmac('sha256', TOKEN).update('docstudio-session:' + id).digest('base64url');
+}
+function verifyBrowserSession(req) {
+  if (!TOKEN) return null;
+  const parts = cookieValue(req, 'docstudio_session').split('.');
+  if (parts.length !== 2 || !/^[a-f0-9]{48}$/.test(parts[0])) return null;
+  const expected = Buffer.from(sessionSignature(parts[0]));
+  const supplied = Buffer.from(parts[1]);
+  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return null;
+  return { uid: 'browser:' + parts[0] };
 }
 
-const helpers = [
-  'function requestOrigin(req) {',
-  "  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();",
-  "  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();",
-  "  return host ? proto + '://' + host : '';",
-  '}',
-  'function isSameOrigin(req) {',
-  "  const origin = req.headers.origin;",
-  "  if (typeof origin === 'string' && origin) return origin === requestOrigin(req);",
-  "  return req.headers['sec-fetch-site'] === 'same-origin';",
-  '}',
-  'function cookieValue(req, name) {',
-  "  for (const part of String(req.headers.cookie || '').split(';')) {",
-  "    const item = part.trim(); const at = item.indexOf('=');",
-  "    if (at > 0 && item.slice(0, at) === name) { try { return decodeURIComponent(item.slice(at + 1)); } catch { return ''; } }",
-  '  }',
-  "  return '';",
-  '}',
-  'function sessionSignature(id) {',
-  "  return crypto.createHmac('sha256', TOKEN || 'documentary-studio-session-secret').update('docstudio-session:' + id).digest('base64url');",
-  '}',
-  'function verifyBrowserSession(req) {',
-  "  const parts = cookieValue(req, 'docstudio_session').split('.');",
-  "  if (parts.length !== 2 || !/^[a-f0-9]{48}$/.test(parts[0])) return null;",
-  '  const expected = Buffer.from(sessionSignature(parts[0]));',
-  '  const supplied = Buffer.from(parts[1]);',
-  '  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return null;',
-  "  return { uid: 'browser:' + parts[0], browserSession: true };",
-  '}',
-  ''
-].join('\n');
-
-if (!source.includes('function verifyBrowserSession(req)')) {
-  replaceOnce('async function authenticate(req) {', helpers + 'async function authenticate(req) {', 'Firebase authenticate function');
-  replaceOnce(
-    'async function authenticate(req) {\n  if (FIREBASE_PROJECT_ID) {',
-    "async function authenticate(req) {\n  // Browser sessions are allowed only in legacy single-client mode. Firebase UID verification remains mandatory when configured.\n  if (!FIREBASE_PROJECT_ID) {\n    const browserSession = verifyBrowserSession(req);\n    if (browserSession) return browserSession;\n  }\n  if (FIREBASE_PROJECT_ID) {",
-    'authentication function body'
-  );
+if (!source.includes('function verifyBrowserSession')) {
+  source = source.replace('async function authenticate(req) {', `${requestOrigin.toString()}\n${isSameOrigin.toString()}\n${cookieValue.toString()}\n${sessionSignature.toString()}\n${verifyBrowserSession.toString()}\nasync function authenticate(req) {\n  const browserSession = verifyBrowserSession(req);\n  if (browserSession) return browserSession;`);
 }
-
-// The app itself is hosted from this same Railway service.
-if (!source.includes("p === '/' || p === '/index.html'")) {
-  const renderStaticMarker = "    // static render page (used by headless Chromium on this machine only)\n";
-  const appRoute = [
-    "    if ((p === '/' || p === '/index.html' || p === '/studio.html') && req.method === 'GET') {",
-    "      const appFile = path.join(HERE, 'public', 'index.html');",
-    "      if (!fs.existsSync(appFile)) return send(res, 404, 'app not built');",
-    "      res.writeHead(200, { ...corsHeaders(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });",
-    "      return fs.createReadStream(appFile).pipe(res);",
-    "    }",
-    ''
-  ].join('\n');
-  replaceOnce(renderStaticMarker, appRoute + renderStaticMarker, 'static render-page route');
-}
-
-// Establish a signed same-origin browser session before the normal API authentication check.
-if (!source.includes("p === '/api/session'")) {
-  const authCall = '    const identity = await authenticate(req);';
-  const sessionRoute = [
-    "    if (p === '/api/session' && req.method === 'GET') {",
-    "      if (FIREBASE_PROJECT_ID) return send(res, 403, { error: 'Firebase sign-in is required for this server.' });",
-    "      if (!isSameOrigin(req)) return send(res, 403, { error: 'Open Documentary Studio from its own website.' });",
-    "      if (!verifyBrowserSession(req)) {",
-    "        const id = crypto.randomBytes(24).toString('hex');",
-    "        const value = id + '.' + sessionSignature(id);",
-    "        res.setHeader('Set-Cookie', 'docstudio_session=' + encodeURIComponent(value) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000');",
-    '      }',
-    "      return send(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });",
-    '    }',
-    ''
-  ].join('\n');
-  replaceOnce(authCall, sessionRoute + authCall, 'normal API authentication call');
-}
-
-const identityLine = '    if (identity.error) return send(res, 401, { error: identity.error });';
-if (!source.includes('Same-origin browser-session CSRF guard')) {
-  replaceOnce(
-    identityLine,
-    identityLine + "\n    // Same-origin browser-session CSRF guard.\n    if (identity.browserSession && ['POST', 'PUT', 'DELETE'].includes(req.method) && !isSameOrigin(req)) return send(res, 403, { error: 'Cross-origin request blocked.' });",
-    'identity error guard'
-  );
-}
-
-// Private history list; every query is scoped to the authenticated owner UID.
-if (!source.includes("p === '/api/render/jobs' && req.method === 'GET'")) {
-  const createMarker = "    if (p === '/api/render/jobs' && req.method === 'POST') {";
-  const history = [
-    "    if (p === '/api/render/jobs' && req.method === 'GET') {",
-    '      const list = Array.from(jobs.values())',
-    '        .filter((j) => j.ownerUid === identity.uid)',
-    '        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))',
-    '        .map((j) => ({',
-    "          id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress || 0,",
-    '          message: j.message || "", createdAt: j.createdAt || 0, updatedAt: j.updatedAt || 0,',
-    '          durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0,',
-    "          size: j.size || 0, downloadable: j.state === 'done' && fs.existsSync(path.join(j.dir, 'result.mp4'))",
-    '        }));',
-    "      return send(res, 200, { jobs: list }, { 'Cache-Control': 'no-store' });",
-    '    }',
-    ''
-  ].join('\n');
-  replaceOnce(createMarker, history + createMarker, 'create render job route');
-}
-
-// Save display metadata with each job. Its existing ownerUid remains the security boundary.
-const createJob = "      const j = { id, dir, ownerUid: identity.uid, state: 'uploading', progress: 0, message: 'Waiting for files', createdAt: Date.now(), updatedAt: Date.now(), bytes: 0, procs: new Set() };";
-replaceOnce(
-  createJob,
-  "      const j = { id, dir, ownerUid: identity.uid, title: 'Untitled video', durationMs: 0, width: 0, height: 0, fps: 0, state: 'uploading', progress: 0, message: 'Waiting for files', createdAt: Date.now(), updatedAt: Date.now(), bytes: 0, procs: new Set() };",
-  'job creation metadata'
-);
-
-// Explicit retry uses the original spec and uploaded assets; it does not ask for a re-upload.
-if (!source.includes("sub === 'retry'")) {
-  const subMarker = "    const sub = m[2] || '';";
-  const retry = [
-    "    if (sub === 'retry' && req.method === 'POST') {",
-    "      if (j.state !== 'failed') return send(res, 409, { error: 'Only failed renders can be retried.' });",
-    "      if (!fs.existsSync(path.join(j.dir, 'spec.json')) || !fs.existsSync(path.join(j.dir, 'assets'))) return send(res, 409, { error: 'Saved render inputs are incomplete; start a new render.' });",
-    "      fs.rmSync(path.join(j.dir, 'result.mp4'), { force: true });",
-    "      setState(j, { state: 'queued', progress: 0, message: 'Retry queued using saved render inputs', updatedAt: Date.now() });",
-    '      if (!queue.includes(j.id)) queue.push(j.id);',
-    '      pump();',
-    "      return send(res, 200, { ok: true, id: j.id, state: 'queued' });",
-    '    }',
-    ''
-  ].join('\n');
-  replaceOnce(subMarker, subMarker + '\n\n' + retry, 'render job sub-route');
-}
-
-// Persist title, duration and format when the render specification arrives.
-const specWrite = "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));\n      return send(res, 200, { ok: true });";
-const specWriteReplacement = [
-  "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));",
-  '      setState(j, {',
-  "        title: String(spec.projectTitle || spec.title || j.title || 'Untitled video').slice(0, 160),",
-  '        durationMs: Number(spec.masterClockMs || 0), width: Number(spec.width || 0),',
-  '        height: Number(spec.height || 0), fps: Number(spec.fps || 0), updatedAt: Date.now()',
-  '      });',
-  '      return send(res, 200, { ok: true });'
-].join('\n');
-replaceOnce(specWrite, specWriteReplacement, 'render specification persistence');
-
-// Keep render records and completed MP4s until the owner manually deletes them.
-const cleanupStart = source.indexOf('setInterval(() => {');
-const cleanupEnd = source.indexOf('// Verify Firebase Authentication ID tokens.', cleanupStart);
-if (cleanupStart >= 0 && cleanupEnd > cleanupStart) {
-  source = source.slice(0, cleanupStart) + '// Render records and MP4 files are retained until their owner deletes them.\n\n' + source.slice(cleanupEnd);
-}
-
-// Return the stored format metadata in job status.
 source = source.replace(
-  "      return send(res, 200, { id: j.id, state: j.state, progress: j.progress, message: j.message, size: j.size || 0, queue: queue.indexOf(j.id) + 1 });",
-  "      return send(res, 200, { id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress, message: j.message, size: j.size || 0, createdAt: j.createdAt || 0, durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0, queue: queue.indexOf(j.id) + 1 });"
+  "const allow = ALLOWED_ORIGINS.includes('*') ? '*' : (ALLOWED_ORIGINS.includes(origin) ? origin : 'null');",
+  "const allow = origin && origin === requestOrigin(req) ? origin : 'null';"
 );
+source = source.replace("'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Token',", "'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Token',\n  'Access-Control-Allow-Credentials': 'true',");
 
+const marker = "    const p = url.pathname;\n";
+const appRoute = `    if (p === '/' || p === '/index.html' || p === '/studio.html') {
+      const appFile = path.join(HERE, 'public', 'index.html');
+      if (!fs.existsSync(appFile)) return send(res, 404, 'app not built');
+      res.writeHead(200, { ...corsHeaders(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return fs.createReadStream(appFile).pipe(res);
+    }
+`;
+if (!source.includes("p === '/' || p === '/index.html'")) source = source.replace(marker, marker + appRoute);
+
+const sessionRoute = `    if (p === '/api/session' && req.method === 'GET') {
+      if (!isSameOrigin(req)) return send(res, 403, { error: 'Open Documentary Studio from its own website.' });
+      if (!verifyBrowserSession(req)) {
+        const id = crypto.randomBytes(24).toString('hex');
+        const value = id + '.' + sessionSignature(id);
+        res.setHeader('Set-Cookie', 'docstudio_session=' + encodeURIComponent(value) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000');
+      }
+      return send(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });
+    }
+`;
+if (!source.includes("p === '/api/session'")) source = source.replace(marker, marker + sessionRoute);
+
+const authMarker = '    const identity = await authenticate(req);\n';
+if (!source.includes('Same-origin mutation check')) source = source.replace(authMarker, "    // Same-origin mutation check prevents third-party websites using a browser session.\n    if (['POST', 'PUT', 'DELETE'].includes(req.method) && !isSameOrigin(req)) return send(res, 403, { error: 'Cross-origin request blocked.' });\n" + authMarker);
+
+if (!source.includes('const jobStarts = new Map();')) {
+  source = source.replace('let activeWorkers = 0;\n', 'let activeWorkers = 0;\nconst jobStarts = new Map();\n');
+  source = source.replace("    if (p === '/api/render/jobs' && req.method === 'POST') {\n      const id = crypto.randomBytes(8).toString('hex');", "    if (p === '/api/render/jobs' && req.method === 'POST') {\n      const now = Date.now();\n      const recent = (jobStarts.get(identity.uid) || []).filter(t => now - t < 3600000);\n      if (recent.length >= 4) return send(res, 429, { error: 'Render limit reached. Try again in an hour.' });\n      recent.push(now); jobStarts.set(identity.uid, recent);\n      const id = crypto.randomBytes(8).toString('hex');");
+}
 fs.writeFileSync(file, source);
-console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
+console.log('Patched same-origin sessions, CSRF checks, render limit and hosted app root.');
