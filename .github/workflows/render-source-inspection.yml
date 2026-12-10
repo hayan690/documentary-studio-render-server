@@ -1,22 +1,23 @@
-name: Render source inspection
+name: Render connectivity check
 on:
   push:
     branches: [main]
 jobs:
-  inspect:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Inspect cloud render wiring
+      - name: Test public health and CORS preflight
         run: |
-          mkdir -p /tmp/appsrc
-          unzip -oq "documentary-studio-source (2).zip" -d /tmp/appsrc
-          echo "=== CLOUD SYMBOLS ==="
-          grep -n -i -E 'cloud|server render|render on server|submitCloudJob|cloudHealth|loadSavedJob' /tmp/appsrc/src/App.tsx | head -180
-          echo "=== APP IMPORTS AND STATE ==="
-          sed -n '1,180p' /tmp/appsrc/src/App.tsx
-          sed -n '300,460p' /tmp/appsrc/src/App.tsx
-          echo "=== CLOUD HANDLERS ==="
-          sed -n '1280,1410p' /tmp/appsrc/src/App.tsx
-          echo "=== CLOUD UI ==="
-          grep -n -B12 -A35 -i 'cloud' /tmp/appsrc/src/App.tsx | tail -260
+          echo "=== HEALTH ==="
+          curl -sS -i --max-time 20 "https://documentary-studio-render-server-production.up.railway.app/api/health"
+          echo
+          echo "=== PREFLIGHT ==="
+          curl -sS -i --max-time 20 -X OPTIONS \
+            -H "Origin: https://ai.studio" \
+            -H "Access-Control-Request-Method: POST" \
+            -H "Access-Control-Request-Headers: x-token,content-type" \
+            "https://documentary-studio-render-server-production.up.railway.app/api/render/jobs"
+          echo
+          echo "=== UNAUTHENTICATED AUTH CHECK ==="
+          curl -sS -i --max-time 20 \
+            "https://documentary-studio-render-server-production.up.railway.app/api/render/jobs/0000000000000000"
