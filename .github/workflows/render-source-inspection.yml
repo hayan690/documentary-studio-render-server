@@ -7,13 +7,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect app source archive
+      - name: Inspect app render integration
         run: |
-          unzip -l "documentary-studio-source (2).zip"
           mkdir -p /tmp/appsrc
           unzip -oq "documentary-studio-source (2).zip" -d /tmp/appsrc
-          echo "=== FILES ==="
-          find /tmp/appsrc -maxdepth 4 -type f | sort | head -160
-          for f in /tmp/appsrc/App.tsx /tmp/appsrc/lib/exporter.ts /tmp/appsrc/exporter.ts /tmp/appsrc/server.ts /tmp/appsrc/types/studio.ts /tmp/appsrc/package.json /tmp/appsrc/.env.example; do
-            if [ -f "$f" ]; then echo "=== $f ==="; sed -n '1,180p' "$f"; fi
+          for f in /tmp/appsrc/src/lib/cloudRender.ts /tmp/appsrc/src/serverRender.ts /tmp/appsrc/server/README.md /tmp/appsrc/src/types/studio.ts; do
+            if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
           done
+          echo "=== APP EXPORT CALLS ==="
+          grep -n -A90 -B20 'startMp4Export' /tmp/appsrc/src/App.tsx | head -150
+          echo "=== APP EXPORT IMPORTS ==="
+          grep -n -E 'cloudRender|serverRender|exportConstantFpsMp4|startMp4Export' /tmp/appsrc/src/App.tsx | head -80
