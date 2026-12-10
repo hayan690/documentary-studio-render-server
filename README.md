@@ -51,4 +51,4 @@ This includes job creation, asset/spec upload, start, status polling, cancellati
 
 The server package has passed syntax and API smoke checks. A full MP4 render and a live hosting deployment have not yet been verified. The app-to-server authentication and upload integration must also be completed before the complete workflow is ready.
 
-<!-- temporary workflow trigger 6 -->
+<!-- temporary workflow trigger 7 -->
