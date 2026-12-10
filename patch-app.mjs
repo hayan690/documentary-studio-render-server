@@ -37,7 +37,7 @@ app = app.replace(imageWorkerEnd, "    // Decode fewer images at once on phones 
 const exportMarker = "  const startMp4Export = async () => {\n    if (playing || exporting) return;";
 if (!app.includes(exportMarker)) throw new Error('Could not find main MP4 export handler.');
 // Route the primary Export action to the server renderer instead of saturating Android with local encoding.
-const exportBlock = /  const startMp4Export = async \\(\\) => \\{[\\s\\S]*?\\n  \\};\\n\\n  const handleSaveVideo = \\(\\) => \\{/;
+const exportBlock = /  const startMp4Export = async \(\) => \{[\s\S]*?\n  \};\n\n  const handleSaveVideo = \(\) => \{/;
 if (!exportBlock.test(app)) throw new Error('Could not safely replace the primary export handler.');
 app = app.replace(exportBlock, `  const startMp4Export = async () => {
     if (playing || exporting || cloud.phase === 'uploading') return;
