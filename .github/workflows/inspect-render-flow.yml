@@ -1,0 +1,22 @@
+name: Inspect render flow details
+on:
+  push:
+    branches: [debug/session-inspection]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -e
+          mkdir -p /tmp/appsrc
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== CLOUD MODULE ==="
+          nl -ba /tmp/appsrc/src/lib/cloudRender.ts | sed -n '55,260p'
+          echo "=== APP RENDER HANDLER ==="
+          nl -ba /tmp/appsrc/src/App.tsx | sed -n '1240,1395p'
+          echo "=== SERVER ROUTES ==="
+          grep -RInE 'api/session|api/render/jobs|/session|render/jobs' /tmp/appsrc/server | head -100
+          echo "=== SERVER SOURCE FILES ==="
+          find /tmp/appsrc/server -maxdepth 2 -type f
