@@ -48,3 +48,273 @@ mobile = mobile.replace('Uploads your project to your render server. You can clo
 fs.writeFileSync(mobilePath, mobile);
 
 console.log('Patched automatic same-origin server export; removed manual URL/token fields.');
+
+
+// ---------- Cloud Render History and saved-project restore performance ----------
+const cloudPath2 = path.join(root, 'src/lib/cloudRender.ts');
+let cloud2 = fs.readFileSync(cloudPath2, 'utf8');
+
+if (!cloud2.includes('export interface CloudJobSummary')) {
+  const marker = 'export const CLOUD_IDLE: CloudState = {';
+  const addition = [
+    'export interface CloudJobSummary {',
+    '  id: string; title: string; state: CloudPhase; progress: number; message: string;',
+    '  createdAt: number; updatedAt: number; durationMs: number; width: number; height: number;',
+    '  fps: number; size: number; downloadable: boolean;',
+    '}',
+    ''
+  ].join('\n');
+  if (!cloud2.includes(marker)) throw new Error('Cloud state marker missing.');
+  cloud2 = cloud2.replace(marker, addition + marker);
+}
+
+if (!cloud2.includes('export async function getCloudJobs')) {
+  const marker = "const hdr = (cfg: CloudCfg): Record<string, string> => (cfg.token ? { 'X-Token': cfg.token } : {});";
+  const addition = [
+    '',
+    'export async function getCloudJobs(cfg: CloudCfg): Promise<CloudJobSummary[]> {',
+    '  await ensureCloudSession(cfg);',
+    "  const r = await fetch(base(cfg) + '/api/render/jobs', { credentials: 'same-origin', cache: 'no-store', headers: hdr(cfg) });",
+    "  if (!r.ok) throw new Error('Could not load render history (' + r.status + ').');",
+    '  const d = await r.json();',
+    '  return Array.isArray(d.jobs) ? d.jobs : [];',
+    '}',
+    '',
+    'export async function deleteCloudJob(cfg: CloudCfg, id: string): Promise<void> {',
+    '  await ensureCloudSession(cfg);',
+    "  const r = await fetch(base(cfg) + '/api/render/jobs/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin', headers: hdr(cfg) });",
+    "  if (!r.ok) throw new Error('Could not delete render (' + r.status + ').');",
+    '}',
+    '',
+    'export async function retryCloudJob(cfg: CloudCfg, id: string): Promise<void> {',
+    '  await ensureCloudSession(cfg);',
+    "  const r = await fetch(base(cfg) + '/api/render/jobs/' + encodeURIComponent(id) + '/retry', { method: 'POST', credentials: 'same-origin', headers: hdr(cfg) });",
+    "  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('Retry failed (' + r.status + ').')); }",
+    '}',
+    ''
+  ].join('\n');
+  if (!cloud2.includes(marker)) throw new Error('Cloud request helper marker missing.');
+  cloud2 = cloud2.replace(marker, marker + '\n' + addition);
+}
+
+// Use same-origin cookie authentication. Keep downloads as direct navigations so a long MP4 is not buffered in phone memory.
+cloud2 = cloud2.replace(
+  /export const cloudResultUrl = \(cfg: CloudCfg, id: string\) =>[\s\S]*?;\n/,
+  "export const cloudResultUrl = (cfg: CloudCfg, id: string) => base(cfg) + '/api/render/jobs/' + encodeURIComponent(id) + '/result';\n"
+);
+fs.writeFileSync(cloudPath2, cloud2);
+
+// App history state, polling refresh, and actions.
+const appPath2 = path.join(root, 'src/App.tsx');
+let app2 = fs.readFileSync(appPath2, 'utf8');
+
+if (!app2.includes('  getCloudJobs,')) {
+  app2 = app2.replace('  getCloudJob,\n', '  getCloudJob,\n  getCloudJobs,\n  deleteCloudJob,\n  retryCloudJob,\n');
+}
+if (!app2.includes('  type CloudJobSummary,')) {
+  app2 = app2.replace('  type CloudState,\n', '  type CloudState,\n  type CloudJobSummary,\n');
+}
+
+if (!app2.includes('const [cloudHistory, setCloudHistory]')) {
+  const marker = "  const [cloudTestMsg, setCloudTestMsg] = useState('');";
+  const addition = [
+    marker,
+    '  const [cloudHistory, setCloudHistory] = useState<CloudJobSummary[]>([]);',
+    '  const [cloudHistoryLoading, setCloudHistoryLoading] = useState(false);',
+    "  const [cloudHistoryError, setCloudHistoryError] = useState('');",
+    '  const refreshCloudHistory = useCallback(async () => {',
+    '    setCloudHistoryLoading(true);',
+    '    try {',
+    '      setCloudHistory(await getCloudJobs(cloudCfg));',
+    "      setCloudHistoryError('');",
+    '    } catch (error) {',
+    "      setCloudHistoryError(error instanceof Error ? error.message : 'Could not load render history.');",
+    '    } finally {',
+    '      setCloudHistoryLoading(false);',
+    '    }',
+    '  }, [cloudCfg]);',
+    '  useEffect(() => { void refreshCloudHistory(); }, [refreshCloudHistory]);'
+  ].join('\n');
+  if (!app2.includes(marker)) throw new Error('Cloud state marker missing in App.');
+  app2 = app2.replace(marker, addition);
+}
+
+if (!app2.includes('const handleCloudHistoryDownload')) {
+  const marker = '  const startMp4Export = async () => {';
+  const handlers = [
+    '  const handleCloudHistoryDownload = (id: string) => {',
+    '    const a = document.createElement("a");',
+    '    a.href = cloudResultUrl({ ...cloudCfg, url: window.location.origin, token: "" }, id);',
+    '    a.rel = "noopener";',
+    '    document.body.appendChild(a); a.click(); a.remove();',
+    '  };',
+    '  const handleCloudHistoryDelete = async (id: string) => {',
+    '    try {',
+    '      await deleteCloudJob(cloudCfg, id);',
+    '      if (cloud.jobId === id) { saveJob(null); setCloud(CLOUD_IDLE); }',
+    '      await refreshCloudHistory(); say("Render deleted.");',
+    '    } catch (error) { say(error instanceof Error ? error.message : "Could not delete render.", true); }',
+    '  };',
+    '  const handleCloudHistoryRetry = async (id: string) => {',
+    '    try {',
+    '      await retryCloudJob(cloudCfg, id); saveJob(id);',
+    '      setCloud({ ...CLOUD_IDLE, phase: "queued", jobId: id, message: "Retry queued from saved server files." });',
+    '      await refreshCloudHistory(); say("Retry queued using saved render files.");',
+    '    } catch (error) { say(error instanceof Error ? error.message : "Could not retry render.", true); }',
+    '  };',
+    ''
+  ].join('\n');
+  if (!app2.includes(marker)) throw new Error('Cloud history handler marker missing.');
+  app2 = app2.replace(marker, handlers + marker);
+}
+
+// Refresh history whenever a job completes and after a new job is queued.
+if (!app2.includes('if (st.phase === \'done\') void refreshCloudHistory();')) {
+  app2 = app2.replace(
+    '        setCloud(st);\n',
+    "        setCloud(st);\n        if (st.phase === 'done') void refreshCloudHistory();\n"
+  );
+}
+app2 = app2.replace(
+  '  }, [cloud.jobId, cloud.phase, cloudCfg]);',
+  '  }, [cloud.jobId, cloud.phase, cloudCfg, refreshCloudHistory]);'
+);
+app2 = app2.replace(
+  "      setCloud({ ...CLOUD_IDLE, phase: 'queued', jobId: id, message: 'Uploaded. The server is starting.' });",
+  "      setCloud({ ...CLOUD_IDLE, phase: 'queued', jobId: id, message: 'Uploaded. The server is starting.' });\n      void refreshCloudHistory();"
+);
+
+// Put the project name into the render specification for history labels.
+app2 = app2.replace(
+  '          rest: {\n            motionClips:',
+  '          rest: {\n            projectTitle: projectName,\n            motionClips:'
+);
+
+if (!app2.includes('cloudHistory={cloudHistory}')) {
+  app2 = app2.replace(
+    '            cloudTestMsg={cloudTestMsg}\n',
+    '            cloudTestMsg={cloudTestMsg}\n            cloudHistory={cloudHistory}\n            cloudHistoryLoading={cloudHistoryLoading}\n            cloudHistoryError={cloudHistoryError}\n            onRefreshCloudHistory={refreshCloudHistory}\n            onDownloadCloudHistory={handleCloudHistoryDownload}\n            onDeleteCloudHistory={handleCloudHistoryDelete}\n            onRetryCloudHistory={handleCloudHistoryRetry}\n'
+  );
+}
+fs.writeFileSync(appPath2, app2);
+
+// Add a Cloud Renders page under Settings in the existing mobile editor.
+const mobilePath2 = path.join(root, 'src/components/MobileStudioView.tsx');
+let mobile2 = fs.readFileSync(mobilePath2, 'utf8');
+if (!mobile2.includes('CloudJobSummary')) {
+  mobile2 = mobile2.replace(
+    "import type { CloudCfg, CloudState } from '../lib/cloudRender';",
+    "import type { CloudCfg, CloudState, CloudJobSummary } from '../lib/cloudRender';"
+  );
+}
+if (!mobile2.includes('cloudHistory: CloudJobSummary[]')) {
+  mobile2 = mobile2.replace(
+    '  cloudTestMsg: string;\n',
+    '  cloudTestMsg: string;\n  cloudHistory: CloudJobSummary[];\n  cloudHistoryLoading: boolean;\n  cloudHistoryError: string;\n  onRefreshCloudHistory: () => void;\n  onDownloadCloudHistory: (id: string) => void;\n  onDeleteCloudHistory: (id: string) => void;\n  onRetryCloudHistory: (id: string) => void;\n'
+  );
+}
+if (!mobile2.includes("  | 'settings';")) {
+  mobile2 = mobile2.replace("  | 'match';", "  | 'match'\n  | 'settings';");
+}
+if (!mobile2.includes("label=\"Settings\" onClick={() => setSheet('settings')}")) {
+  const projectsButton = '<Tool icon={<FolderOpen className="h-5 w-5" />} label="Projects" onClick={() => setSheet(\'projects\')} />';
+  if (!mobile2.includes(projectsButton)) throw new Error('Mobile Projects toolbar button not found.');
+  mobile2 = mobile2.replace(
+    projectsButton,
+    projectsButton + '\n            <Tool icon={<Settings className="h-5 w-5" />} label="Settings" onClick={() => setSheet(\'settings\')} />'
+  );
+}
+if (!mobile2.includes("sheet === 'settings'")) {
+  const settingsPanel = [
+    "      {sheet === 'settings' && (",
+    '        <SheetFrame title="Settings" onClose={() => setSheet(null)}>',
+    '          <div className="rounded-xl border border-[#2a313c] bg-[#10141b] p-3">',
+    '            <div className="text-sm font-bold text-white">Cloud Renders / Render History</div>',
+    '            <p className="mt-1 text-[11px] text-[#8d98a8]">View server renders and download completed MP4 files without rendering again.</p>',
+    '            <button type="button" onClick={p.onRefreshCloudHistory} className="mt-3 rounded-full border border-[#2a313c] bg-[#1c222c] px-4 py-2 text-xs font-semibold text-white">Refresh history</button>',
+    '            {p.cloudHistoryLoading && <div className="mt-3 text-xs text-[#8d98a8]">Loading render history…</div>}',
+    '            {p.cloudHistoryError && <div className="mt-3 text-xs text-[#ff9a88]">{p.cloudHistoryError}</div>}',
+    '            <div className="mt-3 space-y-2">',
+    '              {p.cloudHistory.map((job) => (',
+    '                <div key={job.id} className="rounded-xl border border-[#2a313c] bg-[#1c222c] p-3">',
+    '                  <div className="truncate text-sm font-semibold text-white">{job.title || "Untitled video"}</div>',
+    '                  <div className="mt-1 text-[11px] text-[#aab3c1]">{fmt(job.durationMs)} · {job.width && job.height ? (job.width + "×" + job.height) : "Resolution pending"} · {job.fps ? (job.fps + " fps") : ""} · {job.size ? mb(job.size) : "File pending"}</div>',
+    '                  <div className="mt-1 text-[10px] text-[#8d98a8]">{job.createdAt ? new Date(job.createdAt).toLocaleString() : ""} · {job.state}{job.state === "rendering" || job.state === "queued" ? (" · " + Math.round(job.progress * 100) + "%") : ""}</div>',
+    '                  {job.state === "failed" && job.message && <div className="mt-1 text-[11px] text-[#ff9a88]">{job.message}</div>}',
+    '                  <div className="mt-2 flex flex-wrap gap-2">',
+    '                    {job.downloadable && <button type="button" onClick={() => p.onDownloadCloudHistory(job.id)} className="rounded-lg bg-[#ffb224] px-3 py-2 text-xs font-bold text-[#1a1200]"><Download className="mr-1 inline h-3.5 w-3.5" />Download MP4</button>}',
+    '                    {job.state === "failed" && <button type="button" onClick={() => p.onRetryCloudHistory(job.id)} className="rounded-lg border border-[#ffb224] px-3 py-2 text-xs font-semibold text-[#ffb224]">Retry saved render</button>}',
+    '                    <button type="button" onClick={() => p.onDeleteCloudHistory(job.id)} className="rounded-lg border border-[#5b3030] px-3 py-2 text-xs font-semibold text-[#ff9a88]">Delete</button>',
+    '                  </div>',
+    '                </div>',
+    '              ))}',
+    '              {!p.cloudHistoryLoading && p.cloudHistory.length === 0 && <div className="rounded-xl border border-dashed border-[#2a313c] p-3 text-xs text-[#8d98a8]">No cloud renders saved yet.</div>}',
+    '            </div>',
+    '          </div>',
+    '        </SheetFrame>',
+    '      )}',
+    ''
+  ].join('\n');
+  const marker = "      {sheet === 'export' && (";
+  if (!mobile2.includes(marker)) throw new Error('Export sheet insertion marker missing.');
+  mobile2 = mobile2.replace(marker, settingsPanel + marker);
+}
+fs.writeFileSync(mobilePath2, mobile2);
+
+// Decode project images in a small bounded pool instead of awaiting every image serially.
+// The saved media blobs and project upload/import path are untouched.
+const projectDbPath2 = path.join(root, 'src/lib/projectDb.ts');
+let projectDb2 = fs.readFileSync(projectDbPath2, 'utf8');
+if (!projectDb2.includes('const imageWorkers = Math.min')) {
+  const start = projectDb2.indexOf('export async function hydrateProjectPayload');
+  const end = projectDb2.indexOf('interface ArchiveManifest', start);
+  if (start < 0 || end < 0) throw new Error('Saved-project hydration function not found.');
+  const optimized = [
+    'export async function hydrateProjectPayload(payload: SavedProjectPayload): Promise<{',
+    '  images: ImageAsset[];',
+    '  voiceAsset: AudioAsset | null;',
+    '  musicAsset: AudioAsset | null;',
+    '  customSfx: Record<string, { file: Blob; buf: AudioBuffer; meta?: SfxMetadata }>;',
+    '}> {',
+    '  const images = new Array<ImageAsset>(payload.images.length);',
+    '  let imageCursor = 0;',
+    '  const isPhone = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);',
+    '  const imageWorkers = Math.min(isPhone ? 3 : 5, payload.images.length);',
+    '  const imageWorker = async () => {',
+    '    while (true) {',
+    '      const index = imageCursor++;',
+    '      if (index >= payload.images.length) return;',
+    '      const item = payload.images[index];',
+    '      const loaded = await loadImageAsset(item.file, item.name, item.id);',
+    '      loaded.prompt = item.prompt; loaded.cue = item.cue; loaded.conf = item.conf;',
+    '      loaded.reason = item.reason; loaded.by = item.by;',
+    '      images[index] = loaded;',
+    '    }',
+    '  };',
+    '  const audioPromise = Promise.all([',
+    '    payload.voice ? createAudioAsset(payload.voice.file, payload.voice.name, payload.voice.id) : Promise.resolve(null),',
+    '    payload.music ? createAudioAsset(payload.music.file, payload.music.name, payload.music.id) : Promise.resolve(null)',
+    '  ]);',
+    '  await Promise.all(Array.from({ length: imageWorkers }, () => imageWorker()));',
+    '  const [voiceAsset, musicAsset] = await audioPromise;',
+    '  const customSfx: Record<string, { file: Blob; buf: AudioBuffer; meta?: SfxMetadata }> = {};',
+    '  const sfxItems = payload.customSfx || []; let sfxCursor = 0;',
+    '  const sfxWorker = async () => {',
+    '    while (true) {',
+    '      const index = sfxCursor++; if (index >= sfxItems.length) return;',
+    '      const item = sfxItems[index];',
+    '      try { const buf = await decodeAudioBlob(item.file); customSfx[item.name] = { file: item.file, buf, meta: item.meta }; }',
+    '      catch { /* Skip unreadable custom SFX. */ }',
+    '    }',
+    '  };',
+    '  await Promise.all(Array.from({ length: Math.min(2, sfxItems.length) }, () => sfxWorker()));',
+    '  return { images, voiceAsset, musicAsset, customSfx };',
+    '}',
+    '',
+    ''
+  ].join('\n');
+  projectDb2 = projectDb2.slice(0, start) + optimized + projectDb2.slice(end);
+}
+fs.writeFileSync(projectDbPath2, projectDb2);
+
+console.log('Added cloud render history and accelerated saved-project media hydration; upload logic unchanged.');
