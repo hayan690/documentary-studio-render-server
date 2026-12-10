@@ -168,5 +168,75 @@ source = source.replace(
   "      return send(res, 200, { id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress, message: j.message, size: j.size || 0, createdAt: j.createdAt || 0, durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0, queue: queue.indexOf(j.id) + 1 });"
 );
 
+
+if (!source.includes("p === '/api/render/jobs' && req.method === 'GET'")) {
+  const marker = "    if (p === '/api/render/jobs' && req.method === 'POST') {";
+  const historyRoute = [
+    "    if (p === '/api/render/jobs' && req.method === 'GET') {",
+    '      const list = Array.from(jobs.values())',
+    '        .filter((j) => j.ownerUid === identity.uid)',
+    '        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))',
+    '        .map((j) => ({',
+    "          id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress || 0,",
+    '          message: j.message || "", createdAt: j.createdAt || 0, updatedAt: j.updatedAt || 0,',
+    '          durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0,',
+    "          size: j.size || 0, downloadable: j.state === 'done' && fs.existsSync(path.join(j.dir, 'result.mp4'))",
+    '        }));',
+    "      return send(res, 200, { jobs: list }, { 'Cache-Control': 'no-store' });",
+    '    }',
+    ''
+  ].join('\n');
+  if (!source.includes(marker)) throw new Error('Could not find render-job creation route for history insertion.');
+  source = source.replace(marker, historyRoute + marker);
+}
+
+const createLine = "      const j = { id, dir, ownerUid: identity.uid, state: 'uploading', progress: 0, message: 'Waiting for files', createdAt: Date.now(), updatedAt: Date.now(), bytes: 0, procs: new Set() };";
+const createWithMeta = "      const j = { id, dir, ownerUid: identity.uid, title: 'Untitled video', durationMs: 0, width: 0, height: 0, fps: 0, state: 'uploading', progress: 0, message: 'Waiting for files', createdAt: Date.now(), updatedAt: Date.now(), bytes: 0, procs: new Set() };";
+if (source.includes(createLine)) source = source.replace(createLine, createWithMeta);
+else if (!source.includes("title: 'Untitled video'")) throw new Error('Could not find render-job creation metadata line.');
+
+if (!source.includes("sub === 'retry'")) {
+  const subMarker = "    const sub = m[2] || '';";
+  const retryRoute = [
+    "    if (sub === 'retry' && req.method === 'POST') {",
+    "      if (j.state !== 'failed') return send(res, 409, { error: 'Only failed renders can be retried.' });",
+    "      if (!fs.existsSync(path.join(j.dir, 'spec.json')) || !fs.existsSync(path.join(j.dir, 'assets'))) return send(res, 409, { error: 'Saved render inputs are incomplete; start a new render.' });",
+    "      fs.rmSync(path.join(j.dir, 'result.mp4'), { force: true });",
+    "      setState(j, { state: 'queued', progress: 0, message: 'Retry queued using saved render inputs', updatedAt: Date.now() });",
+    '      if (!queue.includes(j.id)) queue.push(j.id);',
+    '      pump();',
+    "      return send(res, 200, { ok: true, id: j.id, state: 'queued' });",
+    '    }',
+    ''
+  ].join('\n');
+  if (!source.includes(subMarker)) throw new Error('Could not find render job sub-route for retry insertion.');
+  source = source.replace(subMarker, subMarker + '\n\n' + retryRoute);
+}
+
+const specWrite = "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));\n      return send(res, 200, { ok: true });";
+const specWriteReplacement = [
+  "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));",
+  '      setState(j, {',
+  "        title: String(spec.projectTitle || spec.title || j.title || 'Untitled video').slice(0, 160),",
+  '        durationMs: Number(spec.masterClockMs || 0), width: Number(spec.width || 0),',
+  '        height: Number(spec.height || 0), fps: Number(spec.fps || 0), updatedAt: Date.now()',
+  '      });',
+  '      return send(res, 200, { ok: true });'
+].join('\n');
+if (source.includes(specWrite)) source = source.replace(specWrite, specWriteReplacement);
+else if (!source.includes('projectTitle || spec.title')) throw new Error('Could not find render-spec metadata write.');
+
+source = source.replace(
+  "      return send(res, 200, { id: j.id, state: j.state, progress: j.progress, message: j.message, size: j.size || 0, queue: queue.indexOf(j.id) + 1 });",
+  "      return send(res, 200, { id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress, message: j.message, size: j.size || 0, createdAt: j.createdAt || 0, durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0, queue: queue.indexOf(j.id) + 1 });"
+);
+
+// Do not automatically remove any completed/failed renders. Owners delete them from Settings.
+const cleanupStart = source.indexOf('setInterval(() => {');
+const cleanupEnd = source.indexOf('// Verify Firebase Authentication ID tokens.', cleanupStart);
+if (cleanupStart >= 0 && cleanupEnd > cleanupStart) {
+  source = source.slice(0, cleanupStart) + '// Cloud render history is retained until the owner manually deletes a render.\n\n' + source.slice(cleanupEnd);
+}
+
 fs.writeFileSync(file, source);
 console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
