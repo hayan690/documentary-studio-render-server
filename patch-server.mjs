@@ -53,8 +53,9 @@ const sessionRoute = [
   '    }'
 ].join('\n');
 if (!source.includes("p === '/api/session'")) {
-  if (!source.includes(health)) throw new Error('Health route marker not found.');
-  source = source.replace(health, sessionRoute + '\n' + health);
+  const sessionAnchor = "    if (TOKEN && req.headers['x-token']";
+  if (!source.includes(sessionAnchor)) throw new Error('Could not find the render API authentication guard.');
+  source = source.replace(sessionAnchor, sessionRoute + '\n' + sessionAnchor);
 }
 
 const authBlock = "    if (TOKEN && req.headers['x-token'] !== TOKEN && url.searchParams.get('token') !== TOKEN) {\n      return send(res, 401, { error: 'Wrong or missing token.' });\n    }";
