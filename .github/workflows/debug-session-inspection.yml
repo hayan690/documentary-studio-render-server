@@ -1,0 +1,24 @@
+name: Inspect render session wiring
+on:
+  push:
+    branches: [main]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source and print session wiring
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/appsrc
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== SOURCE FILES ==="
+          find /tmp/appsrc -type f | grep -E 'cloudRender|App\\.tsx|MobileStudioView|package.json' | head -40
+          echo "=== SESSION / RENDER CALLS ==="
+          grep -RInE 'ensureCloudSession|Server session failed|api/session|startCloudRender|cloudHealth|cloudCfg|handleCloudRender|background render|Render on server' /tmp/appsrc/src /tmp/appsrc 2>/dev/null | head -180 || true
+          echo "=== CLOUD RENDER MODULE ==="
+          f=$(find /tmp/appsrc -type f -name 'cloudRender.ts' | head -1)
+          if [ -n "$f" ]; then nl -ba "$f" | sed -n '1,300p'; fi
+          echo "=== RENDER UI BUTTON CONTEXT ==="
+          grep -RIn -B18 -A28 -E 'startCloudRender|handleCloudRender|onCloudRender|Render on server|render in background' /tmp/appsrc/src 2>/dev/null | head -300 || true
