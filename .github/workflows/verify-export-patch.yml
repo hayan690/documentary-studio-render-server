@@ -1,0 +1,12 @@
+name: Verify Documentary Studio export patch
+on:
+  push:
+    branches: [fix/export-stability]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the exact Railway image without deploying
+        run: docker build --progress=plain -t documentary-studio-export-check .
