@@ -1,0 +1,19 @@
+name: Inspect progress UI
+on:
+  push:
+    branches: [debug/session-inspection]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -e
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== CLOUD PROGRESS UI ==="
+          grep -n -B10 -A25 -E 'cloud\.progress|cloud\.phase|cloud\.message|p\.cloud' /tmp/appsrc/src/components/MobileStudioView.tsx | head -150
+          echo "=== LOCAL EXPORT UI ==="
+          grep -n -B10 -A15 -E 'p\.progress|progress\*100|progress \* 100|Exporting|onStartExport' /tmp/appsrc/src/components/MobileStudioView.tsx | head -130
+          echo "=== ERROR STRINGS ==="
+          grep -RIn -E 'Server render failed|Render failed|failed.*render|Server session failed' /tmp/appsrc/src /tmp/appsrc/server | head -80
