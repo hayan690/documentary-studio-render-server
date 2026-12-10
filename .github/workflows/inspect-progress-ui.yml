@@ -9,11 +9,14 @@ jobs:
       - uses: actions/checkout@v4
       - shell: bash
         run: |
-          set -e
+          set -eu
           unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          echo "=== SOURCE FILE CHECK ==="
+          test -d /tmp/appsrc/src
+          find /tmp/appsrc/src -maxdepth 3 -type f | sort | head -100
           echo "=== CLOUD PROGRESS UI ==="
-          grep -n -B10 -A25 -E 'cloud\.progress|cloud\.phase|cloud\.message|p\.cloud' /tmp/appsrc/src/components/MobileStudioView.tsx | head -150
+          grep -n -B10 -A25 -E 'cloud\.progress|cloud\.phase|cloud\.message|p\.cloud' /tmp/appsrc/src/components/MobileStudioView.tsx || true
           echo "=== LOCAL EXPORT UI ==="
-          grep -n -B10 -A15 -E 'p\.progress|progress\*100|progress \* 100|Exporting|onStartExport' /tmp/appsrc/src/components/MobileStudioView.tsx | head -130
+          grep -n -B10 -A15 -E 'p\.progress|progress\*100|progress \* 100|Exporting|onStartExport' /tmp/appsrc/src/components/MobileStudioView.tsx || true
           echo "=== ERROR STRINGS ==="
-          grep -RIn -E 'Server render failed|Render failed|failed.*render|Server session failed' /tmp/appsrc/src /tmp/appsrc/server | head -80
+          grep -RIn -E 'Server render failed|Render failed|failed.*render|Server session failed' /tmp/appsrc/src /tmp/appsrc/server 2>/dev/null || true
