@@ -1,0 +1,36 @@
+name: Extract app source for repair
+on:
+  workflow_dispatch:
+  push:
+    branches: [debug/session-inspection]
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Extract current app source from repository archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf _app_source
+          mkdir -p /tmp/appsrc _app_source
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/appsrc
+          cp -R /tmp/appsrc/src _app_source/
+          if [ -d /tmp/appsrc/server ]; then cp -R /tmp/appsrc/server _app_source/; fi
+          for f in package.json vite.config.ts tsconfig.json; do
+            [ ! -f "/tmp/appsrc/$f" ] || cp "/tmp/appsrc/$f" _app_source/
+          done
+          find _app_source -type f | sort | head -250
+      - name: Commit extracted source for direct inspection
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add _app_source
+          git commit -m "Extract current editor source for render repair [skip ci]" || exit 0
+          git push
