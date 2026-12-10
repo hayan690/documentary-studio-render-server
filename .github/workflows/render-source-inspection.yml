@@ -1,0 +1,14 @@
+name: Render source inspection
+on:
+  push:
+    branches: [main]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print render source
+        run: |
+          unzip -p documentary-studio-render-server-fixed.zip render-server.mjs
+          echo "=== BROWSER RENDERER SOURCE ==="
+          unzip -p documentary-studio-render-server-fixed.zip public/render.js
