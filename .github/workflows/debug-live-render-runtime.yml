@@ -1,0 +1,30 @@
+name: Debug live render responsiveness
+
+on:
+  push:
+    branches:
+      - debug/live-render-runtime
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and print render lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/server
+          FILE=/tmp/server/render-server.mjs
+          echo "=== ENTRYPOINT MARKERS ==="
+          grep -nE 'async function renderJob|function renderJob|function pump|async function run|function run\(|/start|createServer|listen\(' "$FILE" || true
+          echo "=== RENDER JOB BODY ==="
+          START=$(grep -nE 'async function renderJob|function renderJob' "$FILE" | head -1 | cut -d: -f1)
+          if [ -n "$START" ]; then sed -n "$((START-50)),$((START+260))p" "$FILE"; fi
+          echo "=== RENDER ROUTES ==="
+          grep -nE 'render/jobs|function handle|async function handle|start.*POST|state.*render' "$FILE" | tail -100 || true
+          echo "=== RUNNER LAUNCH AND SERVER LISTEN ==="
+          tail -160 "$FILE"
