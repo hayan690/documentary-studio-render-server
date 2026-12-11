@@ -22,14 +22,21 @@ function replaceOnce(needle, replacement, label) {
 
 const helpers = [
   'function requestOrigin(req) {',
-  "  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();",
+  "  const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();",
+  "  const proto = protoHeader || (req.socket && req.socket.encrypted ? 'https' : 'http');",
   "  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();",
   "  return host ? proto + '://' + host : '';",
   '}',
-  'function isSameOrigin(req) {',
-  "  const origin = req.headers.origin;",
-  "  if (typeof origin === 'string' && origin) return origin === requestOrigin(req);",
-  "  return req.headers['sec-fetch-site'] === 'same-origin';",
+  'function isSameOrigin(req, allowNoHeaderGet = false) {',
+  '  const expected = requestOrigin(req);',
+  '  const origin = req.headers.origin;',
+  "  if (typeof origin === 'string' && origin) return origin === expected;",
+  "  const sfs = String(req.headers['sec-fetch-site'] || '').toLowerCase();",
+  "  if (sfs === 'same-origin' || sfs === 'none') return true;",
+  "  if (sfs === 'cross-site') return false;",
+  '  const ref = req.headers.referer;',
+  "  if (typeof ref === 'string' && ref) { try { return new URL(ref).origin === expected; } catch { return false; } }",
+  "  return allowNoHeaderGet && req.method === 'GET' && !!expected;",
   '}',
   'function cookieValue(req, name) {',
   "  for (const part of String(req.headers.cookie || '').split(';')) {",
@@ -102,10 +109,11 @@ if (!source.includes('function verifyBrowserSession(req)')) {
 if (!source.includes("p === '/' || p === '/index.html'")) {
   const renderStaticMarker = "    // static render page (used by headless Chromium on this machine only)\n";
   const appRoute = [
-    "    if ((p === '/' || p === '/index.html' || p === '/studio.html') && req.method === 'GET') {",
+    "    if ((p === '/' || p === '/index.html' || p === '/studio.html') && (req.method === 'GET' || req.method === 'HEAD')) {",
     "      const appFile = path.join(HERE, 'public', 'index.html');",
     "      if (!fs.existsSync(appFile)) return send(res, 404, 'app not built');",
     "      res.writeHead(200, { ...corsHeaders(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });",
+    "      if (req.method === 'HEAD') return res.end();",
     "      return fs.createReadStream(appFile).pipe(res);",
     "    }",
     ''
@@ -119,11 +127,12 @@ if (!source.includes("p === '/api/session'")) {
   const sessionRoute = [
     "    if (p === '/api/session' && req.method === 'GET') {",
     "      if (FIREBASE_PROJECT_ID) return send(res, 403, { error: 'Firebase sign-in is required for this server.' });",
-    "      if (!isSameOrigin(req)) return send(res, 403, { error: 'Open Documentary Studio from its own website.' });",
+    "      if (!isSameOrigin(req, true)) return send(res, 403, { error: 'Open Documentary Studio from its own website.' });",
     "      if (!verifyBrowserSession(req)) {",
     "        const id = crypto.randomBytes(24).toString('hex');",
     "        const value = id + '.' + sessionSignature(id);",
-    "        res.setHeader('Set-Cookie', 'docstudio_session=' + encodeURIComponent(value) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000');",
+    "        const secureAttr = requestOrigin(req).startsWith('https://') ? '; Secure' : '';",
+    "        res.setHeader('Set-Cookie', 'docstudio_session=' + encodeURIComponent(value) + '; Path=/; HttpOnly' + secureAttr + '; SameSite=Lax; Max-Age=31536000');",
     '      }',
     "      return send(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });",
     '    }',
@@ -147,7 +156,7 @@ const identityLine = '    if (identity.error) return send(res, 401, { error: ide
 if (!source.includes('Same-origin browser-session CSRF guard')) {
   replaceOnce(
     identityLine,
-    identityLine + "\n    // Same-origin browser-session CSRF guard.\n    if (identity.browserSession && ['POST', 'PUT', 'DELETE'].includes(req.method) && !isSameOrigin(req)) return send(res, 403, { error: 'Cross-origin request blocked.' });",
+    identityLine + "\n    // Same-origin browser-session CSRF guard.\n    if (identity.browserSession && ['POST', 'PUT', 'DELETE'].includes(req.method) && !isSameOrigin(req, false)) return send(res, 403, { error: 'Cross-origin request blocked.' });",
     'identity error guard'
   );
 }
@@ -381,7 +390,7 @@ const chunkOld = [
 const chunkNew = [
   '      const encoder = spawnWithFrameProgress(j, [\'-y\', \'-v\', \'error\', \'-f\', \'image2pipe\', \'-framerate\', String(fps), \'-c:v\', \'mjpeg\', \'-i\', \'-\',',
   "        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', String(fps * 2), '-keyint_min', String(fps * 2),",
-  "        '-threads', String(Math.max(1, Math.floor(os.cpus().length / W))), '-an', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out],",
+  "        '-threads', String(Math.min(4, Math.max(1, Math.floor(os.cpus().length / W)))), '-an', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out],",
   '        (frame) => { done[w] = Math.max(done[w], Math.min(b - a, frame)); update(); });',
   '      const ff = encoder.process;',
   '      await new Promise((r) => setImmediate(r));',
@@ -506,8 +515,16 @@ source = source.replace(
   ".catch((e) => { if (j.state !== 'cancelled') { setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() }); void sendOwnerPush(j.ownerUid, 'Your render failed', String(e?.message || e).slice(0, 180), j.id); } })"
 );
 source = source.replace(
+  "    await audioPage.evaluate((b) => window.R.init(b), base);\n    const { samples, rate } = await audioPage.evaluate((b) => window.R.mixAudio(b), base);",
+  "    const { samples, rate } = await audioPage.evaluate((b) => window.R.mixAudio(b), base);"
+);
+source = source.replace(
   "if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; }",
-  "if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; void sendOwnerPush(j.ownerUid, 'Your render was interrupted', 'The render server restarted. Reopen Documentary Studio and retry.', j.id); }"
+  "if (j.state === 'rendering') {\n        if (fs.existsSync(path.join(dir, 'spec.json')) && fs.existsSync(path.join(dir, 'assets'))) {\n          for (const entry of fs.readdirSync(dir)) { if (/^(chunk_\\d+\\.mp4|audio\\.raw|list\\.txt)$/.test(entry)) fs.rmSync(path.join(dir, entry), { force: true }); }\n          j.state = 'queued'; j.progress = 0; j.etaSeconds = null; j.message = 'Server restarted; resuming render in queue';\n        } else {\n          j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; void sendOwnerPush(j.ownerUid, 'Your render was interrupted', 'The render server restarted. Reopen Documentary Studio and retry.', j.id);\n        }\n      }"
+);
+source = source.replace(
+  "if (j.state === 'failed') saveMeta(restored);",
+  "if (j.state === 'failed' || j.state === 'queued') saveMeta(restored);"
 );
 const publicDir = path.join(path.dirname(file), 'public');
 fs.mkdirSync(publicDir, { recursive: true });

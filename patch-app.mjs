@@ -748,4 +748,293 @@ fs.writeFileSync(mobilePath3, mobile3);
 
 console.log('Added persistent per-session asset reuse, server-side image optimization, cached project thumbnails, accurate ETA and memory-safe MP4 downloads.');
 
+// ---------- Stage 4: Desktop & Mobile unified 1-100% progress card, session 401/404 resilience, background reattach & audio RAM fix ----------
+{
+  const srPath4 = path.join(root, 'src/serverRender.ts');
+  let sr4 = fs.readFileSync(srPath4, 'utf8');
+  sr4 = sr4.replace(
+    '  if (f % 10 === 0) await prefetchClips(clips, timeMs, 1500);',
+    '  if (f % 5 === 0) await prefetchClips(clips, timeMs, 1500);'
+  );
+  sr4 = sr4.replace(
+    'async function mixAudio(base: string): Promise<{ samples: number; rate: number }> {\n  const voiceAsset = spec.voice',
+    'async function mixAudio(base: string): Promise<{ samples: number; rate: number }> {\n  if (!spec) spec = await (await fetch(`${base}/spec.json`)).json();\n  const voiceAsset = spec.voice'
+  );
+  fs.writeFileSync(srPath4, sr4);
+
+  const cloudPath4 = path.join(root, 'src/lib/cloudRender.ts');
+  let cloud4 = fs.readFileSync(cloudPath4, 'utf8');
+  cloud4 = cloud4.replace(
+    "const base = (cfg: CloudCfg) => 'https://documentary-studio-render-server-production.up.railway.app';",
+    "const RAILWAY_ORIGIN = 'https://documentary-studio-render-server-production.up.railway.app';\nconst base = (cfg: CloudCfg) => (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol) ? window.location.origin : (cfg.url.trim() || RAILWAY_ORIGIN)).replace(/\\/+$/, '');"
+  );
+  cloud4 = cloud4.replace(
+    /let sessionReady: Promise<void> \| null = null;\s*async function ensureCloudSession\(cfg: CloudCfg\): Promise<void> \{[\s\S]*?\n\}/,
+    [
+      'let sessionReady: Promise<void> | null = null;',
+      'export async function ensureCloudSession(cfg: CloudCfg, force = false): Promise<void> {',
+      '  if (force) sessionReady = null;',
+      '  if (!sessionReady) {',
+      "    const url = base(cfg) + '/api/session';",
+      "    sessionReady = fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(async r => {",
+      '      if (!r.ok) {',
+      "        if (r.status === 404 && base(cfg) !== RAILWAY_ORIGIN) throw new Error('Server session failed (404) at ' + url + '. Open Documentary Studio at ' + RAILWAY_ORIGIN + '.');",
+      "        throw new Error('Server session failed (' + r.status + ') at ' + url + '.');",
+      '      }',
+      '    }).catch(e => { sessionReady = null; throw e; });',
+      '  }',
+      '  return sessionReady;',
+      '}'
+    ].join('\n')
+  );
+  cloud4 = cloud4.replace(
+    "  const r = await fetch(`${base(cfg)}/api/render/jobs/${id}`, { headers: hdr(cfg), credentials: 'same-origin' });",
+    "  let r = await fetch(`${base(cfg)}/api/render/jobs/${encodeURIComponent(id)}`, { headers: hdr(cfg), credentials: 'same-origin', cache: 'no-store' });\n  if (r.status === 401) { await ensureCloudSession(cfg, true); r = await fetch(`${base(cfg)}/api/render/jobs/${encodeURIComponent(id)}`, { headers: hdr(cfg), credentials: 'same-origin', cache: 'no-store' }); }"
+  );
+  cloud4 = cloud4.replace(
+    "  if (r.status === 404) return { ...CLOUD_IDLE, phase: 'failed', jobId: id, message: 'This render is not available in this browser session. It may be missing or belong to another session.' };",
+    "  if (r.status === 404) { saveJob(null); return { ...CLOUD_IDLE, phase: 'failed', jobId: id, message: 'This render is not available in this browser session. It may be missing or belong to another session.' }; }"
+  );
+  if (!cloud4.includes('export function formatEta(')) {
+    cloud4 += [
+      '',
+      'export function formatEta(seconds: number | null | undefined): string {',
+      '  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return "";',
+      '  const s = Math.max(1, Math.round(seconds));',
+      '  const h = Math.floor(s / 3600);',
+      '  const m = Math.floor((s % 3600) / 60);',
+      '  const rem = s % 60;',
+      '  if (h > 0) return "~" + h + "h " + String(m).padStart(2, "0") + "m left";',
+      '  if (m > 0) return "~" + m + "m " + String(rem).padStart(2, "0") + "s left";',
+      '  return "~" + rem + "s left";',
+      '}',
+      'export function getDisplayPercent(c: Pick<CloudState, "phase" | "progress">): number {',
+      '  if (c.phase === "done") return 100;',
+      '  if (c.phase === "idle" || c.phase === "failed" || c.phase === "cancelled") return 0;',
+      '  return Math.min(99, Math.max(1, Math.round((c.progress || 0) * 100)));',
+      '}',
+      ''
+    ].join('\n');
+  }
+  fs.writeFileSync(cloudPath4, cloud4);
+
+  const cardCode = [
+    "import React from 'react';",
+    "import { AlertTriangle, CheckCircle2, Clock, Download, RotateCcw, X } from 'lucide-react';",
+    "import { formatEta, getDisplayPercent, type CloudState } from '../lib/cloudRender';",
+    '',
+    'interface ServerExportCardProps {',
+    '  cloud: CloudState;',
+    '  onCancel: () => void;',
+    '  onDownload: () => void;',
+    '  onRetry?: (jobId: string) => void;',
+    '  onForget: () => void;',
+    '  compact?: boolean;',
+    '}',
+    '',
+    "const mb = (n: number) => (n / 1048576).toFixed(1) + ' MB';",
+    '',
+    'function stageTitle(cloud: CloudState): string {',
+    "  if (cloud.phase === 'done') return 'Completed';",
+    "  if (cloud.phase === 'failed') return 'Failed';",
+    "  if (cloud.phase === 'cancelled') return 'Cancelled';",
+    "  if (cloud.phase === 'uploading') return 'Uploading';",
+    "  if (cloud.phase === 'queued') return 'Queued';",
+    "  if (cloud.progress >= 0.92) return 'Finalizing';",
+    "  return 'Rendering';",
+    '}',
+    '',
+    'export function ServerExportCard({ cloud, onCancel, onDownload, onRetry, onForget, compact = false }: ServerExportCardProps) {',
+    "  if (cloud.phase === 'idle') return null;",
+    '  const pct = getDisplayPercent(cloud);',
+    '  const stage = stageTitle(cloud);',
+    '  const eta = formatEta(cloud.etaSeconds);',
+    "  const isDone = cloud.phase === 'done';",
+    "  const isFailed = cloud.phase === 'failed';",
+    "  const isCancelled = cloud.phase === 'cancelled';",
+    '  const isActive = !isDone && !isFailed && !isCancelled;',
+    "  const borderCls = isDone ? 'border-emerald-500/50 bg-emerald-500/10' : isFailed ? 'border-[#ff7a66]/50 bg-[#2a1515]' : isCancelled ? 'border-[#3a424e] bg-[#161a21]' : 'border-[#ffb224]/40 bg-[#101820]';",
+    "  const barCls = isDone ? 'bg-emerald-400' : isFailed ? 'bg-[#ff7a66]' : 'bg-[#ffb224]';",
+    '  return (',
+    '    <div className={`rounded-xl border ${borderCls} ${compact ? "p-3" : "p-4"}`} aria-live="polite">',
+    '      <div className="flex items-center justify-between gap-3">',
+    '        <div className="flex min-w-0 items-center gap-2">',
+    '          {isDone ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /> : isFailed ? <AlertTriangle className="h-4 w-4 shrink-0 text-[#ff8a6b]" /> : <Clock className="h-4 w-4 shrink-0 text-[#ffb224]" />}',
+    '          <span className="truncate text-xs font-bold uppercase tracking-wider text-white">Server Export · {stage}</span>',
+    '        </div>',
+    '        <div className="flex items-center gap-2">',
+    '          {!isFailed && !isCancelled && <span className={`shrink-0 text-sm font-bold tabular-nums ${isDone ? "text-emerald-300" : "text-[#ffb224]"}`}>{pct}%</span>}',
+    '          {(isDone || isFailed || isCancelled) && <button type="button" aria-label="Dismiss" onClick={onForget} className="rounded-full p-1 text-[#8d98a8] hover:bg-white/10 hover:text-white"><X className="h-3.5 w-3.5" /></button>}',
+    '        </div>',
+    '      </div>',
+    '      {!isCancelled && (',
+    '        <div className="mt-2.5 h-2.5 overflow-hidden rounded-full bg-[#27313d]">',
+    '          <div className={`h-full rounded-full transition-[width] duration-500 ${barCls}`} style={{ width: `${isFailed ? 100 : pct}%` }} />',
+    '        </div>',
+    '      )}',
+    '      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">',
+    '        <span className={`min-w-0 ${isFailed ? "text-[#ff9a88]" : "text-[#c9d0db]"}`}>',
+    '          {isDone ? ("Export completed — ready to download" + (cloud.size ? " (" + mb(cloud.size) + ")" : "")) : (cloud.message || stage)}',
+    '        </span>',
+    '        {isActive && <span className="shrink-0 font-mono text-[11px] text-[#8d98a8]">{eta || (cloud.phase === "rendering" ? "Calculating ETA…" : "")}</span>}',
+    '      </div>',
+    '      {isActive && cloud.phase !== "uploading" && <div className="mt-1.5 text-[11px] text-[#8d98a8]">Rendering runs on the server. You can close the app or lock your phone and return later to download.</div>}',
+    '      {isActive && cloud.phase === "uploading" && <div className="mt-1.5 text-[11px] text-[#8d98a8]">Keep this screen open until upload finishes; rendering then continues on the server.</div>}',
+    '      <div className="mt-3 flex flex-wrap items-center gap-2">',
+    '        {isDone && <button type="button" onClick={onDownload} className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-black hover:bg-emerald-400"><Download className="h-3.5 w-3.5" />Download MP4</button>}',
+    '        {isActive && <button type="button" onClick={onCancel} className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#ff7a66] px-3 py-1.5 text-xs font-bold text-black hover:bg-[#ff9483]">Cancel export</button>}',
+    '        {isFailed && cloud.jobId && onRetry && !String(cloud.message).includes("not available in this browser session") && (',
+    '          <button type="button" onClick={() => onRetry(cloud.jobId)} className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#ffb224] px-3 py-1.5 text-xs font-semibold text-[#ffb224] hover:bg-[#ffb224]/10"><RotateCcw className="h-3.5 w-3.5" />Retry saved render</button>',
+    '        )}',
+    '      </div>',
+    '    </div>',
+    '  );',
+    '}',
+    ''
+  ].join('\n');
+  fs.writeFileSync(path.join(root, 'src/components/ServerExportCard.tsx'), cardCode);
+
+  const appPath4 = path.join(root, 'src/App.tsx');
+  let app4 = fs.readFileSync(appPath4, 'utf8');
+  if (!app4.includes('  History,\n')) {
+    app4 = app4.replace('  FolderKanban,\n', '  FolderKanban,\n  History,\n');
+  }
+  if (!app4.includes("from './components/ServerExportCard'")) {
+    app4 = app4.replace(
+      "import { SmartMatchPanel } from './components/SmartMatchPanel';",
+      "import { SmartMatchPanel } from './components/SmartMatchPanel';\nimport { ServerExportCard } from './components/ServerExportCard';"
+    );
+  }
+  if (!app4.includes('formatEta,')) {
+    app4 = app4.replace('  getCloudJob,\n', '  getCloudJob,\n  formatEta,\n');
+  }
+  if (!app4.includes('const [desktopRendersOpen, setDesktopRendersOpen]')) {
+    app4 = app4.replace(
+      "  const [cloudHistoryError, setCloudHistoryError] = useState('');",
+      "  const [cloudHistoryError, setCloudHistoryError] = useState('');\n  const [desktopRendersOpen, setDesktopRendersOpen] = useState(false);\n  const cloudPhaseRef = useRef(cloud.phase);\n  cloudPhaseRef.current = cloud.phase;"
+    );
+  }
+  // Automatically reattach to active server job if reopened without localStorage jobId
+  app4 = app4.replace(
+    '      setCloudHistory(await getCloudJobs(cloudCfg));',
+    '      const list = await getCloudJobs(cloudCfg);\n      setCloudHistory(list);\n      if (cloudPhaseRef.current === "idle") {\n        const active = list.find((j) => j.state === "rendering" || j.state === "queued");\n        if (active) {\n          saveJob(active.id);\n          setCloud({ ...CLOUD_IDLE, phase: active.state as any, progress: active.progress || 0, message: active.message || "", jobId: active.id, size: active.size || 0, etaSeconds: active.etaSeconds ?? null });\n        }\n      }'
+  );
+  // Poll history periodically while any queued/rendering job is active
+  if (!app4.includes('Poll cloudHistory while any job is active')) {
+    app4 = app4.replace(
+      '  useEffect(() => { void refreshCloudHistory(); }, [refreshCloudHistory]);',
+      '  useEffect(() => { void refreshCloudHistory(); }, [refreshCloudHistory]);\n  // Poll cloudHistory while any job is active\n  useEffect(() => {\n    if (!cloudHistory.some((j) => j.state === "queued" || j.state === "rendering")) return;\n    const t = window.setInterval(() => { void refreshCloudHistory(); }, 5000);\n    return () => window.clearInterval(t);\n  }, [cloudHistory, refreshCloudHistory]);'
+    );
+  }
+  // Desktop header button + ServerExportCard + Desktop history panel
+  if (!app4.includes('Server renders{cloudHistory.length')) {
+    app4 = app4.replace(
+      `            <button
+              type="button"
+              disabled={controlsDisabled || !hasVisualContent}
+              onClick={startMp4Export}
+              className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#ffb224] bg-[#ffb224] px-4 py-2 text-xs font-bold text-[#1a1200] hover:bg-[#ffc14a] disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              <Film className="h-3.5 w-3.5" />
+              Create video (MP4)
+            </button>`,
+      `            <button
+              type="button"
+              onClick={() => { setDesktopRendersOpen((v) => !v); void refreshCloudHistory(); }}
+              className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#2a313c] bg-[#1f252e] px-3 py-2 text-xs font-medium text-[#edf0f5] hover:border-[#8d98a8] whitespace-nowrap shrink-0"
+            >
+              <History className="h-3.5 w-3.5 text-[#ffb224]" />
+              Server renders{cloudHistory.length > 0 ? \` (\${cloudHistory.length})\` : ''}
+            </button>
+
+            <button
+              type="button"
+              disabled={controlsDisabled || !hasVisualContent || cloud.phase === 'uploading'}
+              onClick={startMp4Export}
+              className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#ffb224] bg-[#ffb224] px-4 py-2 text-xs font-bold text-[#1a1200] hover:bg-[#ffc14a] disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              <Film className="h-3.5 w-3.5" />
+              {cloud.phase === 'uploading' ? 'Uploading…' : 'Create video (MP4)'}
+            </button>`
+    );
+  }
+  if (!app4.includes('desktopRendersOpen &&')) {
+    const target = '        {/* Crash recovery banner if previous session ended with unsaved changes */}';
+    const banner = [
+      '        {!mobileViewMode && cloud.phase !== "idle" && (',
+      '          <ServerExportCard cloud={cloud} onCancel={handleCloudCancel} onDownload={handleCloudDownload} onRetry={handleCloudHistoryRetry} onForget={handleCloudForget} />',
+      '        )}',
+      '        {!mobileViewMode && desktopRendersOpen && (',
+      '          <section className="rounded-[10px] border border-[#2a313c] bg-[#161a21] p-4">',
+      '            <div className="flex flex-wrap items-center justify-between gap-2">',
+      '              <div><h2 className="text-xs font-semibold uppercase tracking-wider text-[#8d98a8]">Server Render Queue &amp; Completed Downloads</h2><p className="mt-0.5 text-[11px] text-[#8d98a8]">Completed MP4 videos stay on the server until deleted.</p></div>',
+      '              <div className="flex items-center gap-2">',
+      '                <button type="button" onClick={() => void refreshCloudHistory()} className="rounded-[6px] border border-[#2a313c] bg-[#1f252e] px-3 py-1 text-xs font-medium text-[#edf0f5]">Refresh</button>',
+      '                <button type="button" onClick={() => setDesktopRendersOpen(false)} className="rounded-[6px] border border-[#2a313c] bg-[#1f252e] px-2.5 py-1 text-xs text-[#8d98a8]">Close</button>',
+      '              </div>',
+      '            </div>',
+      '            {cloudHistoryLoading && <div className="mt-3 text-xs text-[#8d98a8]">Loading server renders…</div>}',
+      '            {cloudHistoryError && <div className="mt-3 text-xs text-[#ff9a88]">{cloudHistoryError}</div>}',
+      '            <div className="mt-3 grid gap-2 md:grid-cols-2">',
+      '              {cloudHistory.map((job) => {',
+      '                const jobPct = job.state === "done" && job.downloadable ? 100 : (job.state === "failed" || job.state === "cancelled") ? 0 : Math.min(99, Math.max(1, Math.round((job.progress || 0) * 100)));',
+      '                const jobEta = formatEta(job.etaSeconds);',
+      '                return (',
+      '                  <div key={job.id} className="rounded-[8px] border border-[#2a313c] bg-[#10141b] p-3">',
+      '                    <div className="flex items-center justify-between gap-2"><div className="truncate text-xs font-bold text-white">{job.title || "Untitled video"}</div><span className="shrink-0 font-mono text-[11px] font-bold text-[#ffb224]">{jobPct}%</span></div>',
+      '                    <div className="mt-1 text-[11px] text-[#8d98a8]">{job.width && job.height ? (job.width + "×" + job.height) : "Pending"} · {job.fps ? (job.fps + " fps · ") : ""}{job.size ? ((job.size / 1048576).toFixed(1) + " MB") : job.state}{jobEta ? (" · " + jobEta) : ""}</div>',
+      '                    {job.message && <div className="mt-1 truncate text-[11px] text-[#aab3c1]">{job.message}</div>}',
+      '                    <div className="mt-2 flex flex-wrap gap-2">',
+      '                      {job.downloadable && <button type="button" onClick={() => handleCloudHistoryDownload(job.id)} className="inline-flex items-center gap-1 rounded-[6px] bg-[#ffb224] px-3 py-1.5 text-xs font-bold text-[#1a1200]"><Download className="h-3.5 w-3.5" />Download MP4</button>}',
+      '                      {job.state === "failed" && <button type="button" onClick={() => void handleCloudHistoryRetry(job.id)} className="rounded-[6px] border border-[#ffb224] px-3 py-1.5 text-xs font-semibold text-[#ffb224]">Retry saved render</button>}',
+      '                      <button type="button" onClick={() => void handleCloudHistoryDelete(job.id)} className="rounded-[6px] border border-[#5b3030] px-3 py-1.5 text-xs font-semibold text-[#ff9a88]">Delete</button>',
+      '                    </div>',
+      '                  </div>',
+      '                );',
+      '              })}',
+      '              {!cloudHistoryLoading && cloudHistory.length === 0 && <div className="rounded-[8px] border border-dashed border-[#2a313c] p-3 text-xs text-[#8d98a8]">No server renders saved yet.</div>}',
+      '            </div>',
+      '          </section>',
+      '        )}',
+      ''
+    ].join('\n');
+    app4 = app4.replace(target, banner + target);
+  }
+  fs.writeFileSync(appPath4, app4);
+
+  // MobileStudioView: add live top-bar status pill and use ServerExportCard cleanly inside Export sheet
+  const mobPath4 = path.join(root, 'src/components/MobileStudioView.tsx');
+  let mob4 = fs.readFileSync(mobPath4, 'utf8');
+  if (!mob4.includes('getDisplayPercent')) {
+    mob4 = mob4.replace(
+      "import type { CloudCfg, CloudState, CloudJobSummary } from '../lib/cloudRender';",
+      "import { formatEta, getDisplayPercent, type CloudCfg, type CloudState, type CloudJobSummary } from '../lib/cloudRender';\nimport { ServerExportCard } from './ServerExportCard';"
+    );
+  }
+  if (!mob4.includes('getDisplayPercent(p.cloud)')) {
+    mob4 = mob4.replace(
+      "        <button\n          type=\"button\"\n          onClick={() => setSheet('export')}",
+      "        {p.cloud.phase !== 'idle' && (\n          <button\n            type=\"button\"\n            onClick={() => setSheet('export')}\n            className={`flex h-9 items-center gap-1 rounded-full border px-3 text-xs font-bold tabular-nums ${p.cloud.phase === 'done' ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' : p.cloud.phase === 'failed' ? 'border-[#ff7a66]/60 bg-[#ff7a66]/15 text-[#ff9a88]' : 'border-[#ffb224]/60 bg-[#ffb224]/15 text-[#ffb224]'}`}\n          >\n            {p.cloud.phase === 'done' ? 'MP4 Ready' : p.cloud.phase === 'failed' ? 'Export Failed' : p.cloud.phase === 'cancelled' ? 'Cancelled' : `${getDisplayPercent(p.cloud)}%`}\n          </button>\n        )}\n        <button\n          type=\"button\"\n          onClick={() => setSheet('export')}"
+    );
+  }
+  // Replace old Server render progress block + redundant lower progress bar with clean ServerExportCard
+  const oldProgressStart = "        {p.cloud.phase !== 'idle' && (\n          <div className=\"mx-4 mb-3 rounded-xl border border-[#35404d]";
+  const oldProgressEnd = "          </div>\n        )}\n";
+  const opStartIdx = mob4.indexOf(oldProgressStart);
+  if (opStartIdx >= 0) {
+    const opEndIdx = mob4.indexOf(oldProgressEnd, opStartIdx);
+    if (opEndIdx > opStartIdx) {
+      mob4 = mob4.slice(0, opStartIdx) +
+        "        <div className=\"mb-3\"><ServerExportCard compact cloud={p.cloud} onCancel={p.onCloudCancel} onDownload={p.onCloudDownload} onRetry={p.onRetryCloudHistory} onForget={p.onCloudForget} /></div>\n" +
+        mob4.slice(opEndIdx + oldProgressEnd.length);
+    }
+  }
+  // Also clamp Settings history percentage to 1-99% while active and show ETA
+  mob4 = mob4.replace(
+    '{job.state === "rendering" || job.state === "queued" ? (" · " + Math.round(job.progress * 100) + "%") : ""}',
+    '{job.state === "rendering" || job.state === "queued" ? (" · " + Math.min(99, Math.max(1, Math.round((job.progress || 0) * 100))) + "%" + (formatEta(job.etaSeconds) ? " · " + formatEta(job.etaSeconds) : "")) : ""}'
+  );
+  fs.writeFileSync(mobPath4, mob4);
+}
+
 console.log('Added cloud render history and accelerated saved-project media hydration; asset reuse, ETA and thumbnail caching.');
