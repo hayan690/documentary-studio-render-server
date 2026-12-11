@@ -354,7 +354,7 @@ if (!source.includes('function spawnWithFrameProgress(j, args, onFrame)')) {
     '  return { process: pr, finished };',
     '}',
     ''
-  ].join('\\n');
+  ].join('\n');
   if (!source.includes(marker)) throw new Error('renderJob insertion marker missing for frame progress');
   source = source.replace(marker, helper + marker);
 }
