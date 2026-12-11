@@ -569,8 +569,13 @@ if (notificationPattern3.test(app3)) {
 }
 if (!app3.includes('await ensureCloudPushSubscription(cloudCfg)')) throw new Error('Cloud render handler did not register background notifications.');
 const cloudHandlerStart3 = "const handleCloudRender = async () => {";
-if (app3.includes(cloudHandlerStart3) && !app3.includes("const pushSetup = ensureCloudPushSubscription(cloudCfg)")) {
-  app3 = app3.replace(cloudHandlerStart3, cloudHandlerStart3 + "\n    const pushSetup = ensureCloudPushSubscription(cloudCfg).catch(() => false);");
+const pushSetupLine3 = "    const pushSetup = ensureCloudPushSubscription(cloudCfg).catch(() => false);";
+if (app3.includes(cloudHandlerStart3)) {
+  app3 = app3.replace(pushSetupLine3 + "\n", "");
+  const handlerIndex3 = app3.indexOf(cloudHandlerStart3);
+  const playingIndex3 = app3.indexOf("    if (playing) {", handlerIndex3);
+  if (handlerIndex3 < 0 || playingIndex3 < 0) throw new Error("Could not place notification permission request after render-cancel check.");
+  app3 = app3.slice(0, playingIndex3) + pushSetupLine3 + "\n" + app3.slice(playingIndex3);
   app3 = app3.replace("      await ensureCloudPushSubscription(cloudCfg).catch(() => false);", "      await pushSetup;");
 }
 
