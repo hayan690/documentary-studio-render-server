@@ -46,3 +46,44 @@ jobs:
           grep -q '/api/assets/lookup' /tmp/build/render-server.mjs
           grep -q 'assetRefs' /tmp/build/render-server.mjs
           grep -q '.browser-session-secret' /tmp/build/render-server.mjs
+      - name: Test persistent sessions, asset reuse and job recovery
+        run: |
+          set -euo pipefail
+          cd /tmp/build
+          npm install --omit=dev --no-audit --no-fund
+          printf 'documentary-studio-test-asset' > /tmp/asset.bin
+          HASH=$(sha256sum /tmp/asset.bin | awk '{print $1}')
+          DATA_DIR=/tmp/docstudio-data PORT=8080 RENDER_TOKEN=ci-token-a WORKERS=1 node /tmp/build/render-server.mjs >/tmp/server-a.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS -c /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/session >/dev/null
+          LOOKUP=$(printf '{"hashes":["%s"]}' "$HASH")
+          curl -fsS -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-before.json
+          curl -fsS -X PUT -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/asset.bin http://127.0.0.1:8080/api/assets/$HASH >/tmp/asset-upload.json
+          curl -fsS -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-after.json
+          node -e 'const d=require("/tmp/lookup-after.json"); if(!d.existing.includes(process.argv[1])) process.exit(1)' "$HASH"
+          JOB=$(curl -fsS -X POST -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs)
+          JOB_ID=$(node -e 'console.log(JSON.parse(process.argv[1]).id)' "$JOB")
+          SPEC=$(printf '{"width":1920,"height":1080,"fps":30,"masterClockMs":1000,"frameCount":30,"clips":[],"voice":null,"music":null,"sfxFiles":{},"assetRefs":{"sample":"%s"}}' "$HASH")
+          curl -fsS -X PUT -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$SPEC" http://127.0.0.1:8080/api/render/jobs/$JOB_ID/spec >/dev/null
+          test -s /tmp/docstudio-data/$JOB_ID/assets/sample
+          kill $SERVER_PID
+          wait $SERVER_PID 2>/dev/null || true
+          trap - EXIT
+          DATA_DIR=/tmp/docstudio-data PORT=8080 RENDER_TOKEN=ci-token-b WORKERS=1 node /tmp/build/render-server.mjs >/tmp/server-b.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null; then break; fi
+            sleep 1
+          done
+          STATUS=$(curl -fsS -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
+          node -e 'const d=JSON.parse(process.argv[1]); if(d.id!==process.argv[2]) process.exit(1)' "$STATUS" "$JOB_ID"
+          curl -fsS -c /tmp/cookie-b -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/session >/dev/null
+          CODE=$(curl -sS -o /tmp/other-session.json -w '%{http_code}' -b /tmp/cookie-b -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
+          test "$CODE" = "404"
+          echo "Persistent job/session recovery and owner-scoped asset reuse passed."
