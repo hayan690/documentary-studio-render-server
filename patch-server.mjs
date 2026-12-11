@@ -1,7 +1,16 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 const file = process.argv[2] || '/app/render-server.mjs';
 let source = fs.readFileSync(file, 'utf8');
+source = source.replace("import { spawn } from 'node:child_process';", "import { spawn } from 'node:child_process';\nimport webpush from 'web-push';");
+const packageFile = path.join(path.dirname(file), 'package.json');
+if (fs.existsSync(packageFile)) {
+  const packageJson = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+  packageJson.dependencies = packageJson.dependencies || {};
+  packageJson.dependencies['web-push'] = packageJson.dependencies['web-push'] || '^3.6.7';
+  fs.writeFileSync(packageFile, JSON.stringify(packageJson, null, 2) + '\n');
+}
 
 function replaceOnce(needle, replacement, label) {
   if (!source.includes(needle)) {
@@ -29,8 +38,15 @@ const helpers = [
   '  }',
   "  return '';",
   '}',
+  'const SESSION_SECRET_FILE = path.join(DATA, ".browser-session-secret");',
+  'let SESSION_SECRET;',
+  'try { SESSION_SECRET = fs.readFileSync(SESSION_SECRET_FILE); } catch {',
+  '  const candidate = crypto.randomBytes(32);',
+  '  try { fs.writeFileSync(SESSION_SECRET_FILE, candidate, { flag: "wx", mode: 0o600 }); SESSION_SECRET = candidate; }',
+  '  catch { SESSION_SECRET = fs.readFileSync(SESSION_SECRET_FILE); }',
+  '}',
   'function sessionSignature(id) {',
-  "  return crypto.createHmac('sha256', TOKEN || 'documentary-studio-session-secret').update('docstudio-session:' + id).digest('base64url');",
+  "  return crypto.createHmac('sha256', SESSION_SECRET).update('docstudio-session:' + id).digest('base64url');",
   '}',
   'function verifyBrowserSession(req) {',
   "  const parts = cookieValue(req, 'docstudio_session').split('.');",
@@ -39,6 +55,36 @@ const helpers = [
   '  const supplied = Buffer.from(parts[1]);',
   '  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return null;',
   "  return { uid: 'browser:' + parts[0], browserSession: true };",
+  '}',
+  'function assetOwnerDir(uid) {',
+  "  const ownerKey = crypto.createHash('sha256').update(String(uid)).digest('hex');",
+  "  const dir = path.join(DATA, 'assets', ownerKey);",
+  '  fs.mkdirSync(dir, { recursive: true });',
+  '  return dir;',
+  '}',
+  "function assetFile(uid, hash) { return path.join(assetOwnerDir(uid), hash + '.asset'); }",
+  'const VAPID_FILE = path.join(DATA, ".web-push-vapid.json");',
+  'let VAPID_KEYS;',
+  'try { VAPID_KEYS = JSON.parse(fs.readFileSync(VAPID_FILE, "utf8")); } catch {',
+  '  const generated = webpush.generateVAPIDKeys();',
+  '  try { fs.writeFileSync(VAPID_FILE, JSON.stringify(generated), { flag: "wx", mode: 0o600 }); VAPID_KEYS = generated; }',
+  '  catch { VAPID_KEYS = JSON.parse(fs.readFileSync(VAPID_FILE, "utf8")); }',
+  '}',
+  "webpush.setVapidDetails('https://documentary-studio-render-server-production.up.railway.app/', VAPID_KEYS.publicKey, VAPID_KEYS.privateKey);",
+  'const PUSH_DIR = path.join(DATA, "push");',
+  'function pushFileFor(uid) { const ownerKey = crypto.createHash("sha256").update(String(uid)).digest("hex"); return path.join(PUSH_DIR, ownerKey + ".json"); }',
+  'async function sendOwnerPush(uid, title, body, jobId) {',
+  '  try {',
+  '    if (!uid) return; const file = pushFileFor(uid); if (!fs.existsSync(file)) return;',
+  '    let subscriptions = []; try { subscriptions = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; }',
+  '    if (!Array.isArray(subscriptions) || !subscriptions.length) return;',
+  '    const keep = [];',
+  '    for (const subscription of subscriptions) {',
+  '      try { await webpush.sendNotification(subscription, JSON.stringify({ title, body, url: "/", tag: "docstudio-render-" + String(jobId || "job") }), { TTL: 86400 }); keep.push(subscription); }',
+  '      catch (error) { if (error.statusCode !== 404 && error.statusCode !== 410) keep.push(subscription); }',
+  '    }',
+  '    fs.mkdirSync(PUSH_DIR, { recursive: true }); const temp = file + ".tmp"; fs.writeFileSync(temp, JSON.stringify(keep)); fs.renameSync(temp, file);',
+  '  } catch (error) { console.warn("Push notification delivery failed:", String(error?.message || error).slice(0, 180)); }',
   '}',
   ''
 ].join('\n');
@@ -86,6 +132,17 @@ if (!source.includes("p === '/api/session'")) {
   replaceOnce(authCall, sessionRoute + authCall, 'normal API authentication call');
 }
 
+const swRoute = [
+  "    if (p === '/sw.js' && req.method === 'GET') {",
+  "      const swFile = path.join(HERE, 'public', 'sw.js');",
+  "      if (!fs.existsSync(swFile)) return send(res, 404, 'not found');",
+  "      res.writeHead(200, { ...corsHeaders(req), 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });",
+  "      return fs.createReadStream(swFile).pipe(res);",
+  "    }",
+  ''
+].join('\n');
+const renderStaticMarker = "    // static render page (used by headless Chromium on this machine only)\n";
+if (!source.includes("p === '/sw.js'")) replaceOnce(renderStaticMarker, swRoute + renderStaticMarker, 'service worker route');
 const identityLine = '    if (identity.error) return send(res, 401, { error: identity.error });';
 if (!source.includes('Same-origin browser-session CSRF guard')) {
   replaceOnce(
@@ -155,6 +212,108 @@ const specWriteReplacement = [
 ].join('\n');
 replaceOnce(specWrite, specWriteReplacement, 'render specification persistence');
 
+/* Persistent owner-scoped content-addressed media library. */
+if (!source.includes("p === '/api/assets/lookup'")) {
+  const marker = "    if (p === '/api/render/jobs' && req.method === 'GET') {";
+  const routes = [
+    "    if (p === '/api/assets/lookup' && req.method === 'POST') {",
+    '      const chunks = []; let bytes = 0;',
+    '      for await (const chunk of req) { bytes += chunk.length; if (bytes > 2000000) return send(res, 413, { error: "Asset lookup is too large." }); chunks.push(chunk); }',
+    '      let body; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(res, 400, { error: "Invalid asset lookup." }); }',
+    '      if (!Array.isArray(body.hashes) || body.hashes.length > 10000) return send(res, 400, { error: "Invalid asset hash list." });',
+    '      const hashes = [...new Set(body.hashes.filter((h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h)))];',
+    '      const existing = hashes.filter((h) => fs.existsSync(assetFile(identity.uid, h)));',
+    "      return send(res, 200, { existing }, { 'Cache-Control': 'no-store' });",
+    '    }',
+    '    const assetMatch = p.match(/^\\/api\\/assets\\/([a-f0-9]{64})$/);',
+    "    if (assetMatch && req.method === 'PUT') {",
+    '      const hash = assetMatch[1]; const target = assetFile(identity.uid, hash);',
+    '      if (fs.existsSync(target)) { req.resume(); return send(res, 200, { ok: true, cached: true, size: fs.statSync(target).size }); }',
+    '      const temp = target + "." + crypto.randomBytes(8).toString("hex") + ".part";',
+    '      const out = fs.createWriteStream(temp, { flags: "wx" }); const digest = crypto.createHash("sha256");',
+    '      let size = 0; let aborted = false; let responded = false;',
+    '      const reply = (code, body) => { if (!responded && !res.headersSent && !res.destroyed) { responded = true; send(res, code, body); } };',
+    '      req.on("data", (chunk) => { if (aborted) return; size += chunk.length; digest.update(chunk); if (size > MAX_FILE) { aborted = true; req.unpipe(out); out.destroy(); req.resume(); fs.rm(temp, { force: true }, () => {}); reply(413, { error: "Asset exceeds the per-file upload limit." }); } });',
+    '      req.on("aborted", () => { aborted = true; out.destroy(); fs.rm(temp, { force: true }, () => {}); });',
+    '      out.on("error", () => { aborted = true; fs.rm(temp, { force: true }, () => {}); reply(500, { error: "Could not store media asset." }); });',
+    '      out.on("finish", () => {',
+    '        if (aborted) return;',
+    '        const actualHash = digest.digest("hex");',
+    '        if (actualHash !== hash) { fs.rm(temp, { force: true }, () => {}); return reply(400, { error: "Asset content hash did not match." }); }',
+    '        void (async () => {',
+    '          let storedPath = temp; let storedType = String(req.headers["content-type"] || "application/octet-stream");',
+    '          if (["image/jpeg", "image/png", "image/webp"].includes(storedType.split(";")[0].toLowerCase()) && size > 1500000) {',
+    '            const optimized = temp + ".jpg";',
+    '            await run({ procs: new Set() }, "ffmpeg", ["-y", "-v", "error", "-i", temp, "-vf", "scale=w=\'min(1920,iw)\':h=\'min(1920,ih)\':force_original_aspect_ratio=decrease", "-q:v", "2", "-frames:v", "1", "-threads", "1", optimized], { onSpawn: (pr) => pr.stdin.end() });',
+    '            fs.rmSync(temp, { force: true }); storedPath = optimized; storedType = "image/jpeg";',
+    '          }',
+    '          if (fs.existsSync(target)) { fs.rmSync(storedPath, { force: true }); return reply(200, { ok: true, cached: true, size: fs.statSync(target).size }); }',
+    '          fs.renameSync(storedPath, target);',
+    '          const metadata = { hash, ownerUid: identity.uid, originalSize: size, storedSize: fs.statSync(target).size, originalType: String(req.headers["content-type"] || "application/octet-stream"), storedType, createdAt: Date.now() };',
+    '          fs.writeFileSync(target + ".json", JSON.stringify(metadata));',
+    '          reply(200, { ok: true, cached: false, size: metadata.storedSize });',
+    '        })().catch((error) => { fs.rm(temp, { force: true }, () => {}); reply(500, { error: "Media optimization failed: " + String(error?.message || error).slice(0, 180) }); });',
+    '      });',
+    '      req.pipe(out); return;',
+    '    }',
+    ''
+  ].join('\n');
+  if (!source.includes(marker)) throw new Error('Asset API insertion marker missing');
+  source = source.replace(marker, routes + marker);
+}
+
+/* Owner-scoped Web Push subscriptions. */
+if (!source.includes("p === '/api/push/subscribe'")) {
+  const marker = "    if (p === '/api/render/jobs' && req.method === 'GET') {";
+  const routes = [
+    "    if (p === '/api/push/public-key' && req.method === 'GET') return send(res, 200, { publicKey: VAPID_KEYS.publicKey }, { 'Cache-Control': 'public, max-age=3600' });",
+    "    if (p === '/api/push/subscribe' && req.method === 'POST') {",
+    '      const chunks = []; let bytes = 0;',
+    '      for await (const chunk of req) { bytes += chunk.length; if (bytes > 65536) return send(res, 413, { error: "Push subscription is too large." }); chunks.push(chunk); }',
+    '      let sub; try { sub = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(res, 400, { error: "Invalid push subscription." }); }',
+    '      if (!sub || typeof sub.endpoint !== "string" || !sub.keys || typeof sub.keys.p256dh !== "string" || typeof sub.keys.auth !== "string") return send(res, 400, { error: "Invalid push subscription." });',
+    '      let endpoint; try { endpoint = new URL(sub.endpoint); } catch { return send(res, 400, { error: "Invalid push endpoint." }); }',
+    '      const allowedHost = endpoint.hostname === "fcm.googleapis.com" || endpoint.hostname === "web.push.apple.com" || endpoint.hostname === "push.services.mozilla.com" || endpoint.hostname.endsWith(".push.services.mozilla.com");',
+    '      if (endpoint.protocol !== "https:" || !allowedHost) return send(res, 400, { error: "Unsupported push service endpoint." });',
+    '      fs.mkdirSync(PUSH_DIR, { recursive: true }); const file = pushFileFor(identity.uid); let list = [];',
+    '      try { list = JSON.parse(fs.readFileSync(file, "utf8")); } catch { list = []; }',
+    '      if (!Array.isArray(list)) list = []; const next = [...list.filter((item) => item.endpoint !== sub.endpoint), sub].slice(-5);',
+    '      const temp = file + ".tmp"; fs.writeFileSync(temp, JSON.stringify(next)); fs.renameSync(temp, file);',
+    '      return send(res, 201, { ok: true });',
+    '    }',
+    "    if (p === '/api/push/unsubscribe' && req.method === 'POST') {",
+    '      const chunks = []; let bytes = 0; for await (const chunk of req) { bytes += chunk.length; if (bytes > 8192) return send(res, 413, { error: "Invalid request." }); chunks.push(chunk); }',
+    '      let body; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(res, 400, { error: "Invalid request." }); }',
+    '      const file = pushFileFor(identity.uid); let list = []; try { list = JSON.parse(fs.readFileSync(file, "utf8")); } catch { list = []; }',
+    '      const next = Array.isArray(list) ? list.filter((item) => item.endpoint !== body.endpoint) : [];',
+    '      fs.mkdirSync(PUSH_DIR, { recursive: true }); const temp = file + ".tmp"; fs.writeFileSync(temp, JSON.stringify(next)); fs.renameSync(temp, file);',
+    '      return send(res, 200, { ok: true });',
+    '    }',
+    ''
+  ].join('\n');
+  if (!source.includes(marker)) throw new Error('Push API insertion marker missing');
+  source = source.replace(marker, routes + marker);
+}
+/* Link owner-scoped cached assets into the job directory without copying them. */
+if (!source.includes('const assetRefs = spec.assetRefs')) {
+  const marker = "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));";
+  const linkCode = [
+    '      const assetRefs = spec.assetRefs && typeof spec.assetRefs === "object" ? spec.assetRefs : null;',
+    '      if (assetRefs) {',
+    '        const entries = Object.entries(assetRefs); if (entries.length > 10000) return send(res, 400, { error: "Too many media references." });',
+    '        let totalAssetBytes = 0;',
+    '        for (const [name, hash] of entries) {',
+    '          if (!safeName(name) || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) return send(res, 400, { error: "Invalid media reference." });',
+    '          const stored = assetFile(identity.uid, hash); if (!fs.existsSync(stored)) return send(res, 400, { error: "A required media asset is missing from the library." });',
+    '          totalAssetBytes += fs.statSync(stored).size; if (totalAssetBytes > MAX_JOB) return send(res, 413, { error: "Combined media exceeds the render job limit." });',
+    '          const destination = path.join(j.dir, "assets", name);',
+    '          if (!fs.existsSync(destination)) { try { fs.linkSync(stored, destination); } catch { fs.copyFileSync(stored, destination); } }',
+    '        }',
+    '      }',
+  ].join('\n');
+  if (!source.includes(marker)) throw new Error('Spec file write marker missing for asset linking');
+  source = source.replace(marker, linkCode + '\n' + marker);
+}
 // Keep render records and completed MP4s until the owner manually deletes them.
 const cleanupStart = source.indexOf('setInterval(() => {');
 const cleanupEnd = source.indexOf('// Verify Firebase Authentication ID tokens.', cleanupStart);
@@ -168,5 +327,143 @@ source = source.replace(
   "      return send(res, 200, { id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress, message: j.message, size: j.size || 0, createdAt: j.createdAt || 0, durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0, queue: queue.indexOf(j.id) + 1 });"
 );
 
+/* Stable browser sessions: rotating RENDER_TOKEN must not invalidate saved job owners. */
+source = source.replace(
+  "authMode: FIREBASE_PROJECT_ID ? 'firebase' : 'legacy-token', perUserIsolation: !!FIREBASE_PROJECT_ID",
+  "authMode: FIREBASE_PROJECT_ID ? 'firebase' : 'browser-session', perUserIsolation: !!FIREBASE_PROJECT_ID, perSessionIsolation: !FIREBASE_PROJECT_ID"
+);
+source = source.replace(
+  "legacy shared token - no per-user isolation",
+  "browser-session isolation (account login not configured)"
+);
+
+/* Durable progress and ETA. Frame progress is measured from frames delivered to FFmpeg; final mux progress uses FFmpeg out_time_ms. */
+if (!source.includes('function runWithProgress(j, cmd, args, totalMs, onProgress)')) {
+  const marker = 'async function renderJob(j) {';
+  const helper = [
+    'function runWithProgress(j, cmd, args, totalMs, onProgress) {',
+    '  return new Promise((resolve, reject) => {',
+    "    const pr = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });",
+    '    j.procs.add(pr);',
+    "    let err = ''; let buffer = '';",
+    "    pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'out_time_ms') { const n = Number(value); if (Number.isFinite(n)) onProgress(Math.max(0, n / 1000)); } } });",
+    "    pr.stderr.on('data', (d) => { err = (err + d).slice(-1500); });",
+    "    pr.on('error', (e) => { j.procs.delete(pr); reject(e); });",
+    "    pr.on('close', (code) => { j.procs.delete(pr); code === 0 ? resolve() : reject(new Error(cmd + ' failed: ' + err.slice(-400))); });",
+    '  });',
+    '}',
+    ''
+  ].join('\n');
+  if (!source.includes(marker)) throw new Error('renderJob insertion marker missing');
+  source = source.replace(marker, helper + marker);
+}
+
+const renderStartOld = [
+  '  const total = spec.frameCount;',
+  '  const fps = spec.fps;',
+  '  let cancelled = false;',
+  '  j.cancel = () => { cancelled = true; };',
+  "  setState(j, { state: 'rendering', progress: 0.01, message: 'Starting the renderer', updatedAt: Date.now() });"
+].join('\n');
+const renderStartNew = [
+  '  const total = spec.frameCount;',
+  '  const fps = spec.fps;',
+  '  const renderStartedAt = Date.now();',
+  '  let cancelled = false;',
+  '  j.cancel = () => { cancelled = true; };',
+  "  setState(j, { state: 'rendering', progress: 0.01, etaSeconds: null, startedAt: renderStartedAt, message: 'Starting the renderer', updatedAt: Date.now() });"
+].join('\n');
+if (source.includes(renderStartOld)) source = source.replace(renderStartOld, renderStartNew);
+else if (!source.includes('const renderStartedAt = Date.now();')) throw new Error('render start marker missing');
+
+const updateOld = [
+  '      const d = done.reduce((a, b) => a + b, 0);',
+  '      const pr = 0.05 + 0.85 * (d / total);',
+  '      setState(j, { progress: pr, message: `Rendering frame ${d} of ${total}` });'
+].join('\n');
+const updateNew = [
+  '      const d = done.reduce((a, b) => a + b, 0);',
+  '      const pr = 0.05 + 0.85 * (d / total);',
+  '      const elapsedSeconds = Math.max(0.001, (Date.now() - renderStartedAt) / 1000);',
+  '      const framesPerSecond = d > 0 ? d / elapsedSeconds : 0;',
+  '      const etaSeconds = framesPerSecond > 0 ? Math.max(0, Math.ceil((total - d) / framesPerSecond)) : null;',
+  "      setState(j, { progress: pr, etaSeconds, message: 'Rendering frame ' + d + ' of ' + total, updatedAt: Date.now() });"
+].join('\n');
+if (source.includes(updateOld)) source = source.replace(updateOld, updateNew);
+else if (!source.includes('const framesPerSecond = d > 0')) throw new Error('frame progress update marker missing');
+
+const joinOld = [
+  "    setState(j, { message: 'Joining video and audio', progress: 0.92 });",
+  "    const list = path.join(j.dir, 'list.txt');"
+].join('\n');
+const joinNew = [
+  '    const joinStartedAt = Date.now();',
+  "    setState(j, { message: 'Joining video and audio', progress: 0.92, etaSeconds: null, updatedAt: Date.now() });",
+  "    const list = path.join(j.dir, 'list.txt');"
+].join('\n');
+if (source.includes(joinOld)) source = source.replace(joinOld, joinNew);
+else if (!source.includes('const joinStartedAt = Date.now();')) throw new Error('join phase marker missing');
+
+const muxOld = [
+  "    await run(j, 'ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list,",
+  "      '-f', 's16le', '-ar', String(rate), '-ac', '2', '-i', rawAudio,",
+  "      '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', final]);"
+].join('\n');
+const muxNew = [
+  '    const totalMs = Math.max(1, Number(spec.masterClockMs || (total / fps * 1000)));',
+  '    let lastMuxUpdate = 0;',
+  "    await runWithProgress(j, 'ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list,",
+  "      '-f', 's16le', '-ar', String(rate), '-ac', '2', '-i', rawAudio,",
+  "      '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', final], totalMs, (outMs) => {",
+  '        const now = Date.now(); if (now - lastMuxUpdate < 1000 && outMs < totalMs) return; lastMuxUpdate = now;',
+  '        const ratio = Math.max(0, Math.min(1, outMs / totalMs));',
+  '        const elapsedSeconds = Math.max(0.001, (now - joinStartedAt) / 1000);',
+  '        const outputSeconds = outMs / 1000;',
+  '        const speed = outputSeconds / elapsedSeconds;',
+  '        const etaSeconds = speed > 0 ? Math.max(0, Math.ceil((totalMs / 1000 - outputSeconds) / speed)) : null;',
+  "        setState(j, { progress: 0.92 + 0.07 * ratio, etaSeconds, message: 'Finalizing MP4 (' + Math.round(ratio * 100) + '%)', updatedAt: now });",
+  '      });'
+].join('\n');
+if (source.includes(muxOld)) source = source.replace(muxOld, muxNew);
+else if (!source.includes("runWithProgress(j, 'ffmpeg'")) throw new Error('final mux command marker missing');
+
+source = source.replace("setState(j, { state: 'done', progress: 1, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });", "setState(j, { state: 'done', progress: 1, etaSeconds: 0, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });");
+source = source.replace("setState(j, { state: 'failed', message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() });", "setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() });");
+source = source.replace("state: j.state, progress: j.progress || 0,", "state: j.state === 'rendering' ? 'processing' : j.state === 'done' ? 'completed' : j.state, progress: j.progress || 0, etaSeconds: Number.isFinite(j.etaSeconds) ? j.etaSeconds : null,");
+source = source.replace("state: j.state, progress: j.progress, message: j.message, size: j.size || 0,", "state: j.state === 'rendering' ? 'processing' : j.state === 'done' ? 'completed' : j.state, progress: j.progress, etaSeconds: Number.isFinite(j.etaSeconds) ? j.etaSeconds : null, message: j.message, size: j.size || 0,");
+if (!source.includes("state: j.state === 'rendering' ? 'processing'")) throw new Error('public state mapping not applied');
+
+/* Notify the owner after completion, failure, or an interrupted render. */
+source = source.replace(
+  "setState(j, { state: 'done', progress: 1, etaSeconds: 0, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });",
+  "setState(j, { state: 'done', progress: 1, etaSeconds: 0, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });\n    void sendOwnerPush(j.ownerUid, 'Your video is ready', 'Your documentary export has finished. Open Documentary Studio to download it.', j.id);"
+);
+source = source.replace(
+  ".catch((e) => { if (j.state !== 'cancelled') setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() }); })",
+  ".catch((e) => { if (j.state !== 'cancelled') { setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() }); void sendOwnerPush(j.ownerUid, 'Your render failed', String(e?.message || e).slice(0, 180), j.id); } })"
+);
+source = source.replace(
+  "if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; }",
+  "if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; void sendOwnerPush(j.ownerUid, 'Your render was interrupted', 'The render server restarted. Reopen Documentary Studio and retry.', j.id); }"
+);
+const publicDir = path.join(path.dirname(file), 'public');
+fs.mkdirSync(publicDir, { recursive: true });
+const serviceWorker = [
+  "self.addEventListener('push', (event) => {",
+  '  let data = {}; try { data = event.data ? event.data.json() : {}; } catch {}',
+  "  const title = data.title || 'Documentary Studio';",
+  "  const options = { body: data.body || 'Your video export is ready.', tag: data.tag || 'docstudio-render', data: { url: data.url || '/' } };",
+  '  event.waitUntil(self.registration.showNotification(title, options));',
+  '});',
+  "self.addEventListener('notificationclick', (event) => {",
+  '  event.notification.close(); const target = (event.notification.data && event.notification.data.url) || "/";',
+  '  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {',
+  '    for (const client of clients) { if ("focus" in client) { client.navigate(target); return client.focus(); } }',
+  '    return self.clients.openWindow(target);',
+  '  }));',
+  '});'
+].join('\n');
+fs.writeFileSync(path.join(publicDir, 'sw.js'), serviceWorker);
+
 fs.writeFileSync(file, source);
-console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
+console.log('Patched actual Firebase-compatible render server with same-origin sessions, asset reuse, real ETA and Web Push notifications.');
