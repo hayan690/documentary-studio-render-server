@@ -30,6 +30,10 @@ jobs:
           node patch-app.mjs /tmp/build/appsrc
           echo '=== CLIENT SERVER RENDER CONTRACT ==='
           sed -n '1,240p' /tmp/build/appsrc/src/serverRender.ts
+          echo '=== TIMELINE TYPES ==='
+          grep -n -A35 -B5 -E 'interface SubtitleCue|type SubtitleCue|interface TimelineClip|type TimelineClip' /tmp/build/appsrc/src/types/studio.ts /tmp/build/appsrc/src/lib/renderer.ts || true
+          echo '=== CLIP RESOLUTION ==='
+          grep -R -n -A55 -B5 'resolveRenderClips' /tmp/build/appsrc/src | head -180 || true
           echo '=== APP CLOUD RENDER HANDLER ==='
           sed -n '1290,1395p' /tmp/build/appsrc/src/App.tsx
           echo '=== CLOUD SUBMISSION SPEC ==='
