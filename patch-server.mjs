@@ -214,7 +214,7 @@ if (!source.includes("p === '/api/assets/lookup'")) {
     '      req.pipe(out); return;',
     '    }',
     ''
-  ].join('\\n');
+  ].join('\n');
   if (!source.includes(marker)) throw new Error('Asset API insertion marker missing');
   source = source.replace(marker, routes + marker);
 }
@@ -235,9 +235,9 @@ if (!source.includes('const assetRefs = spec.assetRefs')) {
     '          if (!fs.existsSync(destination)) { try { fs.linkSync(stored, destination); } catch { fs.copyFileSync(stored, destination); } }',
     '        }',
     '      }',
-  ].join('\\n');
+  ].join('\n');
   if (!source.includes(marker)) throw new Error('Spec file write marker missing for asset linking');
-  source = source.replace(marker, linkCode + '\\n' + marker);
+  source = source.replace(marker, linkCode + '\n' + marker);
 }
 // Keep render records and completed MP4s until the owner manually deletes them.
 const cleanupStart = source.indexOf('setInterval(() => {');
