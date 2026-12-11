@@ -11,18 +11,21 @@ cloud = cloud.replace("return { url: '', token: '' };", "return { url: typeof wi
 cloud = cloud.replace("localStorage.setItem(CFG_KEY, JSON.stringify(cfg));", "localStorage.setItem(CFG_KEY, JSON.stringify({ url: window.location.origin, token: '' }));");
 cloud = cloud.replace("const base = (cfg: CloudCfg) => cfg.url.trim().replace(/\\/+$/, '');", "const base = (cfg: CloudCfg) => (typeof window !== 'undefined' ? window.location.origin : cfg.url.trim()).replace(/\\/+$/, '');\nlet sessionReady: Promise<void> | null = null;\nasync function ensureCloudSession(cfg: CloudCfg): Promise<void> {\n  if (!sessionReady) sessionReady = fetch(`${base(cfg)}/api/session`, { credentials: 'same-origin', cache: 'no-store' }).then(async r => { if (!r.ok) throw new Error(`Server session failed (${r.status}).`); }).catch(e => { sessionReady = null; throw e; });\n  return sessionReady;\n}");
 const renderServerOrigin = 'https://documentary-studio-render-server-production.up.railway.app';
-cloud = cloud.replace(/const base = \\(cfg: CloudCfg\\) => [^\\n]+;/, `const base = (cfg: CloudCfg) => '${renderServerOrigin}';`);
+cloud = cloud.replace(/const base = \(cfg: CloudCfg\) => [^\n]+;/, "const base = (cfg: CloudCfg) => '" + renderServerOrigin + "';");
 if (!cloud.includes('async function ensureCloudSession(cfg: CloudCfg)')) {
-  const baseLine = cloud.match(/const base = \\(cfg: CloudCfg\\) => [^\\n]+;/);
+  const baseLine = cloud.match(/const base = \(cfg: CloudCfg\) => [^\n]+;/);
   if (!baseLine) throw new Error('Could not locate cloud render base URL declaration.');
-  cloud = cloud.replace(baseLine[0], baseLine[0] + `
-let sessionReady: Promise<void> | null = null;
-async function ensureCloudSession(cfg: CloudCfg): Promise<void> {
-  if (!sessionReady) sessionReady = fetch(`${base(cfg)}/api/session`, { credentials: 'same-origin', cache: 'no-store' }).then(async r => {
-    if (!r.ok) throw new Error(`Server session failed (${r.status}) at ${base(cfg)}/api/session.`);
-  }).catch(e => { sessionReady = null; throw e; });
-  return sessionReady;
-}`);
+  const sessionCode = [
+    '',
+    'let sessionReady: Promise<void> | null = null;',
+    'async function ensureCloudSession(cfg: CloudCfg): Promise<void> {',
+    "  if (!sessionReady) sessionReady = fetch(base(cfg) + '/api/session', { credentials: 'same-origin', cache: 'no-store' }).then(async r => {",
+    "    if (!r.ok) throw new Error('Server session failed (' + r.status + ') at ' + base(cfg) + '/api/session.');",
+    '  }).catch(e => { sessionReady = null; throw e; });',
+    '  return sessionReady;',
+    '}'
+  ].join('\\n');
+  cloud = cloud.replace(baseLine[0], baseLine[0] + sessionCode);
 }
 cloud = cloud.replace("export async function cloudHealth(cfg: CloudCfg): Promise<string> {\n  const r = await fetch(`${base(cfg)}/api/health`);", "export async function cloudHealth(cfg: CloudCfg): Promise<string> {\n  await ensureCloudSession(cfg);\n  const r = await fetch(`${base(cfg)}/api/health`, { credentials: 'same-origin' });");
 cloud = cloud.replace("const t = await fetch(`${base(cfg)}/api/render/jobs/0000000000000000`, { headers: hdr(cfg) });", "const t = await fetch(`${base(cfg)}/api/render/jobs/0000000000000000`, { headers: hdr(cfg), credentials: 'same-origin' });");
