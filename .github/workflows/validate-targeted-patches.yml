@@ -15,21 +15,32 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - name: Extract existing source archives
+          node-version: 22
+      - name: Extract existing server and client source archives
         run: |
           set -euo pipefail
-          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/server
-          unzip -q "documentary-studio-source (2).zip" -d /tmp/app
-      - name: Apply server and client patches
+          mkdir -p /tmp/build/appsrc
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/build
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/build/appsrc
+      - name: Apply targeted patches
         run: |
           set -euo pipefail
-          node patch-server.mjs /tmp/server/render-server.mjs
-          node --check /tmp/server/render-server.mjs
-          node patch-app.mjs /tmp/app
-      - name: Build Android client bundle
+          node patch-app.mjs /tmp/build/appsrc
+          node /tmp/build/patch-server.mjs /tmp/build/render-server.mjs
+          node --check /tmp/build/render-server.mjs
+      - name: Build client bundle using production build dependencies
         run: |
           set -euo pipefail
-          cd /tmp/app
-          npm install --ignore-scripts
-          npm run build
+          npm install --prefix /opt/npm-tools --no-audit --no-fund esbuild tailwindcss@4 react@19 react-dom@19 motion@12
+          cd /tmp/build/appsrc
+          node build.mjs
+          test -s studio.html
+          test -s server/public/render.js
+      - name: Verify server patch markers
+        run: |
+          set -euo pipefail
+          grep -q 'function runWithProgress' /tmp/build/render-server.mjs
+          grep -q 'etaSeconds' /tmp/build/render-server.mjs
+          grep -q '/api/assets/lookup' /tmp/build/render-server.mjs
+          grep -q 'assetRefs' /tmp/build/render-server.mjs
+          grep -q '.browser-session-secret' /tmp/build/render-server.mjs
