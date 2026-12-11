@@ -548,6 +548,20 @@ if (downloadPattern3.test(app3)) {
   ].join('\n');
   app3 = app3.replace(downloadPattern3, directDownload);
 }
+const cloudImportPattern3 = /import\s*\{([^}]+)\}\s*from\s*(['"])([^'"]*cloudRender(?:\.ts)?)\2\s*;?/;
+if (!app3.includes("ensureCloudPushSubscription")) {
+  if (!cloudImportPattern3.test(app3)) throw new Error("Could not locate App cloudRender import for push notifications.");
+  app3 = app3.replace(cloudImportPattern3, (full, names, quote, modulePath) => {
+    const imports = names.split(",").map((name) => name.trim()).filter(Boolean);
+    if (!imports.includes("ensureCloudPushSubscription")) imports.push("ensureCloudPushSubscription");
+    return "import { " + imports.join(", ") + " } from " + quote + modulePath + quote + ";";
+  });
+}
+const submitCallMarker3 = "      const id = await submitCloudJob({";
+if (app3.includes(submitCallMarker3) && !app3.includes("await ensureCloudPushSubscription(cloudCfg)")) {
+  app3 = app3.replace(submitCallMarker3, "      await ensureCloudPushSubscription(cloudCfg).catch(() => false);\n" + submitCallMarker3);
+}
+
 fs.writeFileSync(appPath3, app3);
 
 /* Cloud status now reports truthful 0–100 progress, ETA, and normalized server states. */
@@ -594,7 +608,35 @@ cloud3 = cloud3.replace(
   '  music: { file: Blob; name: string } | null;',
   '  music: { file: Blob; name: string; id?: string; assetHash?: string } | null;'
 );
-const submitPattern3 = /export async function submitCloudJob\([\s\S]*$/;
+const pushClient3 = [
+  'function decodeVapidKey(value: string): Uint8Array {',
+  '  const padding = "=".repeat((4 - (value.length % 4)) % 4);',
+  '  const raw = atob((value + padding).replace(/-/g, "+").replace(/_/g, "/"));',
+  '  const bytes = new Uint8Array(raw.length);',
+  '  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);',
+  '  return bytes;',
+  '}',
+  'export async function ensureCloudPushSubscription(cfg: CloudCfg): Promise<boolean> {',
+  '  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return false;',
+  '  if (Notification.permission === "default") { const permission = await Notification.requestPermission(); if (permission !== "granted") return false; }',
+  '  if (Notification.permission !== "granted") return false;',
+  '  await ensureCloudSession(cfg);',
+  '  const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });',
+  '  let subscription = await registration.pushManager.getSubscription();',
+  '  if (!subscription) {',
+  '    const keyResponse = await fetch(base(cfg) + "/api/push/public-key", { credentials: "same-origin", cache: "no-store" });',
+  '    if (!keyResponse.ok) throw new Error("Could not load notification settings (" + keyResponse.status + ").");',
+  '    const keyData = await keyResponse.json() as { publicKey: string };',
+  '    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decodeVapidKey(keyData.publicKey) as unknown as BufferSource });',
+  '  }',
+  '  const response = await fetch(base(cfg) + "/api/push/subscribe", { method: "POST", credentials: "same-origin", headers: { ...hdr(cfg), "Content-Type": "application/json" }, body: JSON.stringify(subscription) });',
+  '  if (!response.ok) throw new Error("Could not enable background notifications (" + response.status + ").");',
+  '  return true;',
+  '}',
+  ''
+].join('\n');
+if (!cloud3.includes("export async function submitCloudJob(")) throw new Error("submitCloudJob marker missing for push helper");
+cloud3 = cloud3.replace("export async function submitCloudJob(", pushClient3 + "export async function submitCloudJob(");
 const submitReplacement3 = [
   'export async function submitCloudJob(cfg: CloudCfg, p: CloudSubmitParams, onProgress: (ratio: number, message: string) => void, signal: AbortSignal): Promise<string> {',
   '  await ensureCloudSession(cfg);',
