@@ -112,9 +112,20 @@ if (!source.includes("p === '/' || p === '/index.html'")) {
     "    if ((p === '/' || p === '/index.html' || p === '/studio.html') && (req.method === 'GET' || req.method === 'HEAD')) {",
     "      const appFile = path.join(HERE, 'public', 'index.html');",
     "      if (!fs.existsSync(appFile)) return send(res, 404, 'app not built');",
-    "      res.writeHead(200, { ...corsHeaders(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });",
+    "      const headers = { ...corsHeaders(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' };",
+    "      if (!FIREBASE_PROJECT_ID && !verifyBrowserSession(req)) {",
+    "        const id = crypto.randomBytes(24).toString('hex');",
+    "        const value = id + '.' + sessionSignature(id);",
+    "        const secureAttr = requestOrigin(req).startsWith('https://') ? '; Secure' : '';",
+    "        headers['Set-Cookie'] = 'docstudio_session=' + encodeURIComponent(value) + '; Path=/; HttpOnly' + secureAttr + '; SameSite=Lax; Max-Age=31536000';",
+    "      }",
+    "      res.writeHead(200, headers);",
     "      if (req.method === 'HEAD') return res.end();",
     "      return fs.createReadStream(appFile).pipe(res);",
+    "    }",
+    "    if (p === '/favicon.ico' && (req.method === 'GET' || req.method === 'HEAD')) {",
+    "      res.writeHead(204, corsHeaders(req));",
+    "      return res.end();",
     "    }",
     ''
   ].join('\n');
@@ -125,9 +136,9 @@ if (!source.includes("p === '/' || p === '/index.html'")) {
 if (!source.includes("p === '/api/session'")) {
   const authCall = '    const identity = await authenticate(req);';
   const sessionRoute = [
-    "    if (p === '/api/session' && req.method === 'GET') {",
+    "    if (p === '/api/session' && (req.method === 'GET' || req.method === 'POST')) {",
     "      if (FIREBASE_PROJECT_ID) return send(res, 403, { error: 'Firebase sign-in is required for this server.' });",
-    "      if (!isSameOrigin(req, true)) return send(res, 403, { error: 'Open Documentary Studio from its own website.' });",
+    "      if (!isSameOrigin(req, req.method === 'GET')) return send(res, 403, { error: 'Open Documentary Studio from its own website.' });",
     "      if (!verifyBrowserSession(req)) {",
     "        const id = crypto.randomBytes(24).toString('hex');",
     "        const value = id + '.' + sessionSignature(id);",
