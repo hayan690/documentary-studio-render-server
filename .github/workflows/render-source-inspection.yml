@@ -47,24 +47,99 @@ jobs:
           curl -fsS -b /tmp/docstudio-owner.cookies "$BASE/api/render/jobs" | tee /tmp/history.json
           python -c "import json; d=json.load(open('/tmp/history.json')); assert isinstance(d.get('jobs'), list)"
           echo
-          echo "=== CREATE PRIVATE TEST JOB ==="
+          echo "=== GENERATE PRODUCTION RENDER FIXTURES ==="
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=1 -frames:v 1 -q:v 7 /tmp/railway-smoke.jpg
+          ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1" -ac 2 -c:a pcm_s16le /tmp/railway-smoke.wav
+          IMAGE_HASH=$(sha256sum /tmp/railway-smoke.jpg | awk '{print $1}')
+          AUDIO_HASH=$(sha256sum /tmp/railway-smoke.wav | awk '{print $1}')
+          curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -H "Content-Type: image/jpeg" --data-binary @/tmp/railway-smoke.jpg -X PUT "$BASE/api/assets/$IMAGE_HASH" >/tmp/image-upload.json
+          curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -H "Content-Type: audio/wav" --data-binary @/tmp/railway-smoke.wav -X PUT "$BASE/api/assets/$AUDIO_HASH" >/tmp/audio-upload.json
+          echo "=== CREATE PRIVATE RENDER JOB ==="
           JOB_ID=$(curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -X POST "$BASE/api/render/jobs" | python -c "import json,sys; print(json.load(sys.stdin)['id'])")
           test -n "$JOB_ID"
-          curl -fsS -b /tmp/docstudio-owner.cookies "$BASE/api/render/jobs/$JOB_ID" | tee /tmp/job.json
-          grep -q "$JOB_ID" /tmp/job.json
-          echo
+          cat > /tmp/railway-smoke-spec.json <<EOF
+          {
+            "width": 1920,
+            "height": 1080,
+            "fps": 30,
+            "masterClockMs": 1000,
+            "frameCount": 30,
+            "projectTitle": "Railway production render smoke test",
+            "clips": [{
+              "id": "clip_1",
+              "tMs": 0,
+              "endMs": 1000,
+              "imgFile": "img_1",
+              "in": "none",
+              "out": "none",
+              "sfx": "",
+              "cameraMode": "none",
+              "cameraKeyframes": [],
+              "cameraShake": 0,
+              "adjustments": {}
+            }],
+            "cues": [{"id":"cue_1","startMs":0,"endMs":1000,"text":"Railway render verification"}],
+            "voice": {"file":"voice","name":"railway-smoke.wav"},
+            "music": null,
+            "voiceClips": [{
+              "id":"voice_clip",
+              "assetId":"voice",
+              "name":"railway-smoke.wav",
+              "startMs":0,
+              "endMs":1000,
+              "offsetMs":0,
+              "volume":1,
+              "fadeInMs":0,
+              "fadeOutMs":0,
+              "normalize":false,
+              "volumeKeyframes":[]
+            }],
+            "musicClips": [],
+            "sfxClips": [],
+            "sfxFiles": {},
+            "motionClips": [],
+            "mutes": {"voice":false,"music":false,"sfx":false,"subtitles":false,"graphics":false},
+            "ducking": {"enabled":false,"duringNarration":0.14,"inPauses":0.32,"attackMs":250,"releaseMs":500,"thresholdDb":-36},
+            "motion": "none",
+            "fill": true,
+            "showSubs": true,
+            "assetRefs": {"img_1":"$IMAGE_HASH","voice":"$AUDIO_HASH"}
+          }
+          EOF
+          curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -H "Content-Type: application/json" --data-binary @/tmp/railway-smoke-spec.json -X PUT "$BASE/api/render/jobs/$JOB_ID/spec" >/tmp/spec-upload.json
           echo "=== SEPARATE SESSION CANNOT READ OWNER JOB ==="
           curl -fsS -c /tmp/docstudio-other.cookies -H "Origin: $BASE" "$BASE/api/session" >/tmp/other-session.json
           OTHER_STATUS=$(curl -sS -o /tmp/other-job.json -w '%{http_code}' -b /tmp/docstudio-other.cookies "$BASE/api/render/jobs/$JOB_ID")
           test "$OTHER_STATUS" = "404"
           echo "Other session status: $OTHER_STATUS (expected 404)"
+          echo "=== START SERVER RENDER ==="
+          curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -H "Content-Type: application/json" -d '{}' -X POST "$BASE/api/render/jobs/$JOB_ID/start"
           echo
-          echo "=== RETRY ENDPOINT EXISTS AND REJECTS NON-FAILED JOBS ==="
+          echo "=== WAIT FOR REAL RENDER COMPLETION ==="
+          STATE=""
+          for i in $(seq 1 120); do
+            curl -fsS -b /tmp/docstudio-owner.cookies "$BASE/api/render/jobs/$JOB_ID" -o /tmp/railway-smoke-status.json
+            STATE=$(python -c "import json; print(json.load(open('/tmp/railway-smoke-status.json')).get('state',''))")
+            if [ "$STATE" = "completed" ]; then break; fi
+            if [ "$STATE" = "failed" ]; then cat /tmp/railway-smoke-status.json; exit 1; fi
+            sleep 2
+          done
+          test "$STATE" = "completed"
+          python -c "import json; d=json.load(open('/tmp/railway-smoke-status.json')); assert d.get('progress') == 1; assert 'etaSeconds' in d; print('Production render progress:', d.get('progress'), 'ETA:', d.get('etaSeconds'))"
+          echo "=== DOWNLOAD MP4 AND VERIFY RANGE SUPPORT ==="
+          curl -fsS -b /tmp/docstudio-owner.cookies "$BASE/api/render/jobs/$JOB_ID/result" -o /tmp/railway-smoke.mp4
+          RANGE_STATUS=$(curl -sS -o /tmp/railway-range.bin -w '%{http_code}' -H "Range: bytes=0-1023" -b /tmp/docstudio-owner.cookies "$BASE/api/render/jobs/$JOB_ID/result")
+          test "$RANGE_STATUS" = "206"
+          test "$(stat -c%s /tmp/railway-range.bin)" = "1024"
+          ffprobe -v error -show_entries stream=codec_type,width,height,r_frame_rate -of json /tmp/railway-smoke.mp4 >/tmp/railway-smoke-probe.json
+          python -c "import json; s=json.load(open('/tmp/railway-smoke-probe.json'))['streams']; v=next(x for x in s if x['codec_type']=='video'); a=next(x for x in s if x['codec_type']=='audio'); assert (v['width'],v['height'],v['r_frame_rate'])==(1920,1080,'30/1'); print('Verified:',v,'audio:',a)"
+          echo "=== RETRY ENDPOINT REJECTS COMPLETED JOB ==="
           RETRY_STATUS=$(curl -sS -o /tmp/retry.json -w '%{http_code}' -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -X POST "$BASE/api/render/jobs/$JOB_ID/retry")
           test "$RETRY_STATUS" = "409"
-          echo "Retry status: $RETRY_STATUS (expected 409 for uploading job)"
-          echo
+          echo "Retry status: $RETRY_STATUS (expected 409 for completed job)"
           echo "=== DELETE TEST JOB ==="
           curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -X DELETE "$BASE/api/render/jobs/$JOB_ID"
           echo
-          echo "All smoke checks passed."
+          echo "All production render, download, range, session and push smoke checks passed."
