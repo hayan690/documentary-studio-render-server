@@ -47,6 +47,13 @@ const helpers = [
   '  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return null;',
   "  return { uid: 'browser:' + parts[0], browserSession: true };",
   '}',
+  'function assetOwnerDir(uid) {',
+  "  const ownerKey = crypto.createHash('sha256').update(String(uid)).digest('hex');",
+  "  const dir = path.join(DATA, 'assets', ownerKey);",
+  '  fs.mkdirSync(dir, { recursive: true });',
+  '  return dir;',
+  '}',
+  "function assetFile(uid, hash) { return path.join(assetOwnerDir(uid), hash + '.asset'); }",
   ''
 ].join('\n');
 
@@ -162,6 +169,76 @@ const specWriteReplacement = [
 ].join('\n');
 replaceOnce(specWrite, specWriteReplacement, 'render specification persistence');
 
+/* Persistent owner-scoped content-addressed media library. */
+if (!source.includes("p === '/api/assets/lookup'")) {
+  const marker = "    if (p === '/api/render/jobs' && req.method === 'GET') {";
+  const routes = [
+    "    if (p === '/api/assets/lookup' && req.method === 'POST') {",
+    '      const chunks = []; let bytes = 0;',
+    '      for await (const chunk of req) { bytes += chunk.length; if (bytes > 2000000) return send(res, 413, { error: "Asset lookup is too large." }); chunks.push(chunk); }',
+    '      let body; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(res, 400, { error: "Invalid asset lookup." }); }',
+    '      if (!Array.isArray(body.hashes) || body.hashes.length > 10000) return send(res, 400, { error: "Invalid asset hash list." });',
+    '      const hashes = [...new Set(body.hashes.filter((h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h)))];',
+    '      const existing = hashes.filter((h) => fs.existsSync(assetFile(identity.uid, h)));',
+    "      return send(res, 200, { existing }, { 'Cache-Control': 'no-store' });",
+    '    }',
+    '    const assetMatch = p.match(/^\\/api\\/assets\\/([a-f0-9]{64})$/);',
+    "    if (assetMatch && req.method === 'PUT') {",
+    '      const hash = assetMatch[1]; const target = assetFile(identity.uid, hash);',
+    '      if (fs.existsSync(target)) { req.resume(); return send(res, 200, { ok: true, cached: true, size: fs.statSync(target).size }); }',
+    '      const temp = target + "." + crypto.randomBytes(8).toString("hex") + ".part";',
+    '      const out = fs.createWriteStream(temp, { flags: "wx" }); const digest = crypto.createHash("sha256");',
+    '      let size = 0; let aborted = false; let responded = false;',
+    '      const reply = (code, body) => { if (!responded && !res.headersSent && !res.destroyed) { responded = true; send(res, code, body); } };',
+    '      req.on("data", (chunk) => { if (aborted) return; size += chunk.length; digest.update(chunk); if (size > MAX_FILE) { aborted = true; req.unpipe(out); out.destroy(); req.resume(); fs.rm(temp, { force: true }, () => {}); reply(413, { error: "Asset exceeds the per-file upload limit." }); } });',
+    '      req.on("aborted", () => { aborted = true; out.destroy(); fs.rm(temp, { force: true }, () => {}); });',
+    '      out.on("error", () => { aborted = true; fs.rm(temp, { force: true }, () => {}); reply(500, { error: "Could not store media asset." }); });',
+    '      out.on("finish", () => {',
+    '        if (aborted) return;',
+    '        const actualHash = digest.digest("hex");',
+    '        if (actualHash !== hash) { fs.rm(temp, { force: true }, () => {}); return reply(400, { error: "Asset content hash did not match." }); }',
+    '        void (async () => {',
+    '          let storedPath = temp; let storedType = String(req.headers["content-type"] || "application/octet-stream");',
+    '          if (storedType.startsWith("image/") && size > 1500000) {',
+    '            const optimized = temp + ".jpg";',
+    '            await run({ procs: new Set() }, "ffmpeg", ["-y", "-v", "error", "-i", temp, "-vf", "scale=1920:1920:force_original_aspect_ratio=decrease", "-q:v", "2", "-frames:v", "1", "-threads", "1", optimized], { stdio: ["ignore", "ignore", "pipe"] });',
+    '            fs.rmSync(temp, { force: true }); storedPath = optimized; storedType = "image/jpeg";',
+    '          }',
+    '          if (fs.existsSync(target)) { fs.rmSync(storedPath, { force: true }); return reply(200, { ok: true, cached: true, size: fs.statSync(target).size }); }',
+    '          fs.renameSync(storedPath, target);',
+    '          const metadata = { hash, ownerUid: identity.uid, originalSize: size, storedSize: fs.statSync(target).size, originalType: String(req.headers["content-type"] || "application/octet-stream"), storedType, createdAt: Date.now() };',
+    '          fs.writeFileSync(target + ".json", JSON.stringify(metadata));',
+    '          reply(200, { ok: true, cached: false, size: metadata.storedSize });',
+    '        })().catch((error) => { fs.rm(temp, { force: true }, () => {}); reply(500, { error: "Media optimization failed: " + String(error?.message || error).slice(0, 180) }); });',
+    '      });',
+    '      req.pipe(out); return;',
+    '    }',
+    ''
+  ].join('\\n');
+  if (!source.includes(marker)) throw new Error('Asset API insertion marker missing');
+  source = source.replace(marker, routes + marker);
+}
+
+/* Link owner-scoped cached assets into the job directory without copying them. */
+if (!source.includes('const assetRefs = spec.assetRefs')) {
+  const marker = "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));";
+  const linkCode = [
+    '      const assetRefs = spec.assetRefs && typeof spec.assetRefs === "object" ? spec.assetRefs : null;',
+    '      if (assetRefs) {',
+    '        const entries = Object.entries(assetRefs); if (entries.length > 10000) return send(res, 400, { error: "Too many media references." });',
+    '        let totalAssetBytes = 0;',
+    '        for (const [name, hash] of entries) {',
+    '          if (!safeName(name) || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) return send(res, 400, { error: "Invalid media reference." });',
+    '          const stored = assetFile(identity.uid, hash); if (!fs.existsSync(stored)) return send(res, 400, { error: "A required media asset is missing from the library." });',
+    '          totalAssetBytes += fs.statSync(stored).size; if (totalAssetBytes > MAX_JOB) return send(res, 413, { error: "Combined media exceeds the render job limit." });',
+    '          const destination = path.join(j.dir, "assets", name);',
+    '          if (!fs.existsSync(destination)) { try { fs.linkSync(stored, destination); } catch { fs.copyFileSync(stored, destination); } }',
+    '        }',
+    '      }',
+  ].join('\\n');
+  if (!source.includes(marker)) throw new Error('Spec file write marker missing for asset linking');
+  source = source.replace(marker, linkCode + '\\n' + marker);
+}
 // Keep render records and completed MP4s until the owner manually deletes them.
 const cleanupStart = source.indexOf('setInterval(() => {');
 const cleanupEnd = source.indexOf('// Verify Firebase Authentication ID tokens.', cleanupStart);
