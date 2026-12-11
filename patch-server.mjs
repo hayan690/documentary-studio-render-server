@@ -1,7 +1,16 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 const file = process.argv[2] || '/app/render-server.mjs';
 let source = fs.readFileSync(file, 'utf8');
+source = source.replace("import { spawn } from 'node:child_process';", "import { spawn } from 'node:child_process';\nimport webpush from 'web-push';");
+const packageFile = path.join(path.dirname(file), 'package.json');
+if (fs.existsSync(packageFile)) {
+  const packageJson = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+  packageJson.dependencies = packageJson.dependencies || {};
+  packageJson.dependencies['web-push'] = packageJson.dependencies['web-push'] || '^3.6.7';
+  fs.writeFileSync(packageFile, JSON.stringify(packageJson, null, 2) + '\n');
+}
 
 function replaceOnce(needle, replacement, label) {
   if (!source.includes(needle)) {
@@ -54,6 +63,29 @@ const helpers = [
   '  return dir;',
   '}',
   "function assetFile(uid, hash) { return path.join(assetOwnerDir(uid), hash + '.asset'); }",
+  'const VAPID_FILE = path.join(DATA, ".web-push-vapid.json");',
+  'let VAPID_KEYS;',
+  'try { VAPID_KEYS = JSON.parse(fs.readFileSync(VAPID_FILE, "utf8")); } catch {',
+  '  const generated = webpush.generateVAPIDKeys();',
+  '  try { fs.writeFileSync(VAPID_FILE, JSON.stringify(generated), { flag: "wx", mode: 0o600 }); VAPID_KEYS = generated; }',
+  '  catch { VAPID_KEYS = JSON.parse(fs.readFileSync(VAPID_FILE, "utf8")); }',
+  '}',
+  "webpush.setVapidDetails('https://documentary-studio-render-server-production.up.railway.app/', VAPID_KEYS.publicKey, VAPID_KEYS.privateKey);",
+  'const PUSH_DIR = path.join(DATA, "push");',
+  'function pushFileFor(uid) { const ownerKey = crypto.createHash("sha256").update(String(uid)).digest("hex"); return path.join(PUSH_DIR, ownerKey + ".json"); }',
+  'async function sendOwnerPush(uid, title, body, jobId) {',
+  '  try {',
+  '    if (!uid) return; const file = pushFileFor(uid); if (!fs.existsSync(file)) return;',
+  '    let subscriptions = []; try { subscriptions = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; }',
+  '    if (!Array.isArray(subscriptions) || !subscriptions.length) return;',
+  '    const keep = [];',
+  '    for (const subscription of subscriptions) {',
+  '      try { await webpush.sendNotification(subscription, JSON.stringify({ title, body, url: "/", tag: "docstudio-render-" + String(jobId || "job") }), { TTL: 86400 }); keep.push(subscription); }',
+  '      catch (error) { if (error.statusCode !== 404 && error.statusCode !== 410) keep.push(subscription); }',
+  '    }',
+  '    fs.mkdirSync(PUSH_DIR, { recursive: true }); const temp = file + ".tmp"; fs.writeFileSync(temp, JSON.stringify(keep)); fs.renameSync(temp, file);',
+  '  } catch (error) { console.warn("Push notification delivery failed:", String(error?.message || error).slice(0, 180)); }',
+  '}',
   ''
 ].join('\n');
 
@@ -100,6 +132,17 @@ if (!source.includes("p === '/api/session'")) {
   replaceOnce(authCall, sessionRoute + authCall, 'normal API authentication call');
 }
 
+const swRoute = [
+  "    if (p === '/sw.js' && req.method === 'GET') {",
+  "      const swFile = path.join(HERE, 'public', 'sw.js');",
+  "      if (!fs.existsSync(swFile)) return send(res, 404, 'not found');",
+  "      res.writeHead(200, { ...corsHeaders(req), 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });",
+  "      return fs.createReadStream(swFile).pipe(res);",
+  "    }",
+  ''
+].join('\n');
+const renderStaticMarker = "    // static render page (used by headless Chromium on this machine only)\n";
+if (!source.includes("p === '/sw.js'")) replaceOnce(renderStaticMarker, swRoute + renderStaticMarker, 'service worker route');
 const identityLine = '    if (identity.error) return send(res, 401, { error: identity.error });';
 if (!source.includes('Same-origin browser-session CSRF guard')) {
   replaceOnce(
@@ -219,6 +262,38 @@ if (!source.includes("p === '/api/assets/lookup'")) {
   source = source.replace(marker, routes + marker);
 }
 
+/* Owner-scoped Web Push subscriptions. */
+if (!source.includes("p === '/api/push/subscribe'")) {
+  const marker = "    if (p === '/api/render/jobs' && req.method === 'GET') {";
+  const routes = [
+    "    if (p === '/api/push/public-key' && req.method === 'GET') return send(res, 200, { publicKey: VAPID_KEYS.publicKey }, { 'Cache-Control': 'public, max-age=3600' });",
+    "    if (p === '/api/push/subscribe' && req.method === 'POST') {",
+    '      const chunks = []; let bytes = 0;',
+    '      for await (const chunk of req) { bytes += chunk.length; if (bytes > 65536) return send(res, 413, { error: "Push subscription is too large." }); chunks.push(chunk); }',
+    '      let sub; try { sub = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(res, 400, { error: "Invalid push subscription." }); }',
+    '      if (!sub || typeof sub.endpoint !== "string" || !sub.keys || typeof sub.keys.p256dh !== "string" || typeof sub.keys.auth !== "string") return send(res, 400, { error: "Invalid push subscription." });',
+    '      let endpoint; try { endpoint = new URL(sub.endpoint); } catch { return send(res, 400, { error: "Invalid push endpoint." }); }',
+    '      const allowedHost = endpoint.hostname === "fcm.googleapis.com" || endpoint.hostname === "web.push.apple.com" || endpoint.hostname === "push.services.mozilla.com" || endpoint.hostname.endsWith(".push.services.mozilla.com");',
+    '      if (endpoint.protocol !== "https:" || !allowedHost) return send(res, 400, { error: "Unsupported push service endpoint." });',
+    '      fs.mkdirSync(PUSH_DIR, { recursive: true }); const file = pushFileFor(identity.uid); let list = [];',
+    '      try { list = JSON.parse(fs.readFileSync(file, "utf8")); } catch { list = []; }',
+    '      if (!Array.isArray(list)) list = []; const next = [...list.filter((item) => item.endpoint !== sub.endpoint), sub].slice(-5);',
+    '      const temp = file + ".tmp"; fs.writeFileSync(temp, JSON.stringify(next)); fs.renameSync(temp, file);',
+    '      return send(res, 201, { ok: true });',
+    '    }',
+    "    if (p === '/api/push/unsubscribe' && req.method === 'POST') {",
+    '      const chunks = []; let bytes = 0; for await (const chunk of req) { bytes += chunk.length; if (bytes > 8192) return send(res, 413, { error: "Invalid request." }); chunks.push(chunk); }',
+    '      let body; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(res, 400, { error: "Invalid request." }); }',
+    '      const file = pushFileFor(identity.uid); let list = []; try { list = JSON.parse(fs.readFileSync(file, "utf8")); } catch { list = []; }',
+    '      const next = Array.isArray(list) ? list.filter((item) => item.endpoint !== body.endpoint) : [];',
+    '      fs.mkdirSync(PUSH_DIR, { recursive: true }); const temp = file + ".tmp"; fs.writeFileSync(temp, JSON.stringify(next)); fs.renameSync(temp, file);',
+    '      return send(res, 200, { ok: true });',
+    '    }',
+    ''
+  ].join('\n');
+  if (!source.includes(marker)) throw new Error('Push API insertion marker missing');
+  source = source.replace(marker, routes + marker);
+}
 /* Link owner-scoped cached assets into the job directory without copying them. */
 if (!source.includes('const assetRefs = spec.assetRefs')) {
   const marker = "      fs.writeFileSync(path.join(j.dir, 'spec.json'), JSON.stringify(spec));";
@@ -358,5 +433,37 @@ source = source.replace("state: j.state, progress: j.progress || 0,", "state: j.
 source = source.replace("state: j.state, progress: j.progress, message: j.message, size: j.size || 0,", "state: j.state === 'rendering' ? 'processing' : j.state === 'done' ? 'completed' : j.state, progress: j.progress, etaSeconds: Number.isFinite(j.etaSeconds) ? j.etaSeconds : null, message: j.message, size: j.size || 0,");
 if (!source.includes("state: j.state === 'rendering' ? 'processing'")) throw new Error('public state mapping not applied');
 
+/* Notify the owner after completion, failure, or an interrupted render. */
+source = source.replace(
+  "setState(j, { state: 'done', progress: 1, etaSeconds: 0, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });",
+  "setState(j, { state: 'done', progress: 1, etaSeconds: 0, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });\n    void sendOwnerPush(j.ownerUid, 'Your video is ready', 'Your documentary export has finished. Open Documentary Studio to download it.', j.id);"
+);
+source = source.replace(
+  ".catch((e) => { if (j.state !== 'cancelled') setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() }); })",
+  ".catch((e) => { if (j.state !== 'cancelled') { setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() }); void sendOwnerPush(j.ownerUid, 'Your render failed', String(e?.message || e).slice(0, 180), j.id); } })"
+);
+source = source.replace(
+  "if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; }",
+  "if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; void sendOwnerPush(j.ownerUid, 'Your render was interrupted', 'The render server restarted. Reopen Documentary Studio and retry.', j.id); }"
+);
+const publicDir = path.join(path.dirname(file), 'public');
+fs.mkdirSync(publicDir, { recursive: true });
+const serviceWorker = [
+  "self.addEventListener('push', (event) => {",
+  '  let data = {}; try { data = event.data ? event.data.json() : {}; } catch {}',
+  "  const title = data.title || 'Documentary Studio';",
+  "  const options = { body: data.body || 'Your video export is ready.', tag: data.tag || 'docstudio-render', data: { url: data.url || '/' } };",
+  '  event.waitUntil(self.registration.showNotification(title, options));',
+  '});',
+  "self.addEventListener('notificationclick', (event) => {",
+  '  event.notification.close(); const target = (event.notification.data && event.notification.data.url) || "/";',
+  '  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {',
+  '    for (const client of clients) { if ("focus" in client) { client.navigate(target); return client.focus(); } }',
+  '    return self.clients.openWindow(target);',
+  '  }));',
+  '});'
+].join('\n');
+fs.writeFileSync(path.join(publicDir, 'sw.js'), serviceWorker);
+
 fs.writeFileSync(file, source);
-console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
+console.log('Patched actual Firebase-compatible render server with same-origin sessions, asset reuse, real ETA and Web Push notifications.');
