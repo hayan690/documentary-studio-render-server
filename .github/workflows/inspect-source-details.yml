@@ -1,0 +1,35 @@
+name: Print source details for render repair
+
+on:
+  push:
+    branches:
+      - inspect/persistent-render-diagnosis
+
+permissions:
+  contents: read
+
+jobs:
+  details:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print relevant source sections
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/server
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/app
+          echo "===== SERVER 1-210 ====="
+          sed -n '1,210p' /tmp/server/render-server.mjs
+          echo "===== SERVER 211-382 ====="
+          sed -n '211,382p' /tmp/server/render-server.mjs
+          echo "===== CLIENT CLOUD RENDER 1-150 ====="
+          sed -n '1,150p' /tmp/app/src/lib/cloudRender.ts
+          echo "===== PROJECT HYDRATION 250-340 ====="
+          sed -n '250,340p' /tmp/app/src/lib/projectDb.ts
+          echo "===== APP CLOUD HANDLERS 1250-1420 ====="
+          sed -n '1250,1420p' /tmp/app/src/App.tsx
+          echo "===== APP PROJECT OPEN 2750-2840 ====="
+          sed -n '2750,2840p' /tmp/app/src/App.tsx
+          echo "===== CLIENT RENDERER LOAD IMAGE 190-285 ====="
+          sed -n '190,285p' /tmp/app/src/lib/renderer.ts
