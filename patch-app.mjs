@@ -284,6 +284,36 @@ if (!mobile2.includes("sheet === 'settings'")) {
   if (!mobile2.includes(marker)) throw new Error('Export sheet insertion marker missing.');
   mobile2 = mobile2.replace(marker, settingsPanel + marker);
 }
+
+// Live server-export progress: clamp to 1–99% until the server confirms completion.
+if (!mobile2.includes('Server render progress')) {
+  const exportMarker = "      {sheet === 'export' && (";
+  if (!mobile2.includes(exportMarker)) throw new Error('Export sheet marker missing for progress UI.');
+  const progressUi = `
+        {p.cloud.phase !== 'idle' && (
+          <div className="mx-4 mb-3 rounded-xl border border-[#35404d] bg-[#101820] p-3" aria-live="polite">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 text-xs font-semibold text-white">Server render progress</div>
+              <div className="shrink-0 text-sm font-bold tabular-nums text-[#ffb224]">
+                {p.cloud.phase === 'done' ? 100 : p.cloud.phase === 'failed' ? 0 : Math.min(99, Math.max(1, Math.round((p.cloud.progress || 0) * 100)))}%
+              </div>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#27313d]">
+              <div className="h-full rounded-full bg-[#ffb224] transition-[width] duration-500"
+                style={{ width: (p.cloud.phase === 'done' ? 100 : p.cloud.phase === 'failed' ? 0 : Math.min(99, Math.max(1, Math.round((p.cloud.progress || 0) * 100)))) + '%' }} />
+            </div>
+            <div className="mt-2 text-[11px] text-[#aab3c1]">
+              {p.cloud.phase === 'done' ? 'Export completed — your video is ready.' :
+               p.cloud.phase === 'failed' ? (p.cloud.message || 'Server export failed.') :
+               p.cloud.phase === 'uploading' ? 'Uploading project files to the server…' :
+               p.cloud.phase === 'queued' ? 'Queued on the render server…' :
+               (p.cloud.message || 'Rendering on the server…')}
+            </div>
+          </div>
+        )}
+`;
+  mobile2 = mobile2.replace(exportMarker, exportMarker + progressUi);
+}
 fs.writeFileSync(mobilePath2, mobile2);
 
 // Decode project images in a small bounded pool instead of awaiting every image serially.
