@@ -568,6 +568,12 @@ if (notificationPattern3.test(app3)) {
   ].join('\n'));
 }
 if (!app3.includes('await ensureCloudPushSubscription(cloudCfg)')) throw new Error('Cloud render handler did not register background notifications.');
+const cloudHandlerStart3 = "const handleCloudRender = async () => {";
+if (app3.includes(cloudHandlerStart3) && !app3.includes("const pushSetup = ensureCloudPushSubscription(cloudCfg)")) {
+  app3 = app3.replace(cloudHandlerStart3, cloudHandlerStart3 + "\n    const pushSetup = ensureCloudPushSubscription(cloudCfg).catch(() => false);");
+  app3 = app3.replace("      await ensureCloudPushSubscription(cloudCfg).catch(() => false);", "      await pushSetup;");
+}
+
 const submitCallMarker3 = "      const id = await submitCloudJob({";
 if (app3.includes(submitCallMarker3) && !app3.includes("await ensureCloudPushSubscription(cloudCfg)")) {
   app3 = app3.replace(submitCallMarker3, "      await ensureCloudPushSubscription(cloudCfg).catch(() => false);\n" + submitCallMarker3);
