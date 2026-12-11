@@ -533,8 +533,8 @@ app3 = app3.replace(
   'music: musicAsset ? { id: musicAsset.id, file: musicAsset.file, name: musicAsset.name, assetHash: musicAsset.assetHash } : null,'
 );
 app3 = app3.replace(
-  '      );\n      await saveProjectToDb(buildPayloadFromRefs());\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });\n      void refreshCloudHistory();',
-  '      );\n      await saveProjectToDb(buildPayloadFromRefs());\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });'
+  '      );\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });\n      void refreshCloudHistory();',
+  '      );\n      await saveProjectToDb(buildPayloadFromRefs());\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });\n      void refreshCloudHistory();'
 );
 const downloadPattern3 = /  const handleCloudDownload = async \(\) => \{[\s\S]*?\n  \};/;
 if (downloadPattern3.test(app3)) {
