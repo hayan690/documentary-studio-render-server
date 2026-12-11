@@ -637,6 +637,7 @@ const pushClient3 = [
 ].join('\n');
 if (!cloud3.includes("export async function submitCloudJob(")) throw new Error("submitCloudJob marker missing for push helper");
 cloud3 = cloud3.replace("export async function submitCloudJob(", pushClient3 + "export async function submitCloudJob(");
+const submitPattern3 = /export async function submitCloudJob\([\s\S]*$/;
 const submitReplacement3 = [
   'export async function submitCloudJob(cfg: CloudCfg, p: CloudSubmitParams, onProgress: (ratio: number, message: string) => void, signal: AbortSignal): Promise<string> {',
   '  await ensureCloudSession(cfg);',
