@@ -36,6 +36,10 @@ jobs:
           grep -R -n -A55 -B5 'resolveRenderClips' /tmp/build/appsrc/src | head -180 || true
           echo '=== AUDIO AND RENDER DEFAULTS ==='
           grep -R -n -A70 -B8 -E 'renderMasterAudioBuffer|DEFAULT_DUCKING|DEFAULT_SUBTITLE_STYLE|resolveRenderClips|createAudioAsset' /tmp/build/appsrc/src/lib /tmp/build/appsrc/src/App.tsx | head -420 || true
+          echo '=== AUDIO MIX IMPLEMENTATION ==='
+          sed -n '163,280p' /tmp/build/appsrc/src/lib/exporter.ts
+          echo '=== AUDIO AND MUTE TYPES ==='
+          grep -R -n -A28 -B5 -E 'TrackMuteState|AudioDuckingSettings|DEFAULT_DUCKING|createEmptyTimelineSnapshot' /tmp/build/appsrc/src/types /tmp/build/appsrc/src/lib /tmp/build/appsrc/src/App.tsx | head -260 || true
           echo '=== APP CLOUD RENDER HANDLER ==='
           sed -n '1290,1395p' /tmp/build/appsrc/src/App.tsx
           echo '=== CLOUD SUBMISSION SPEC ==='
