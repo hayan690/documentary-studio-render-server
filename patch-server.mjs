@@ -29,8 +29,15 @@ const helpers = [
   '  }',
   "  return '';",
   '}',
+  'const SESSION_SECRET_FILE = path.join(DATA, ".browser-session-secret");',
+  'let SESSION_SECRET;',
+  'try { SESSION_SECRET = fs.readFileSync(SESSION_SECRET_FILE); } catch {',
+  '  const candidate = crypto.randomBytes(32);',
+  '  try { fs.writeFileSync(SESSION_SECRET_FILE, candidate, { flag: "wx", mode: 0o600 }); SESSION_SECRET = candidate; }',
+  '  catch { SESSION_SECRET = fs.readFileSync(SESSION_SECRET_FILE); }',
+  '}',
   'function sessionSignature(id) {',
-  "  return crypto.createHmac('sha256', TOKEN || 'documentary-studio-session-secret').update('docstudio-session:' + id).digest('base64url');",
+  "  return crypto.createHmac('sha256', SESSION_SECRET).update('docstudio-session:' + id).digest('base64url');",
   '}',
   'function verifyBrowserSession(req) {',
   "  const parts = cookieValue(req, 'docstudio_session').split('.');",
@@ -167,6 +174,112 @@ source = source.replace(
   "      return send(res, 200, { id: j.id, state: j.state, progress: j.progress, message: j.message, size: j.size || 0, queue: queue.indexOf(j.id) + 1 });",
   "      return send(res, 200, { id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress, message: j.message, size: j.size || 0, createdAt: j.createdAt || 0, durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0, queue: queue.indexOf(j.id) + 1 });"
 );
+
+/* Stable browser sessions: rotating RENDER_TOKEN must not invalidate saved job owners. */
+source = source.replace(
+  "authMode: FIREBASE_PROJECT_ID ? 'firebase' : 'legacy-token', perUserIsolation: !!FIREBASE_PROJECT_ID",
+  "authMode: FIREBASE_PROJECT_ID ? 'firebase' : 'browser-session', perUserIsolation: !!FIREBASE_PROJECT_ID, perSessionIsolation: !FIREBASE_PROJECT_ID"
+);
+source = source.replace(
+  "legacy shared token - no per-user isolation",
+  "browser-session isolation (account login not configured)"
+);
+
+/* Durable progress and ETA. Frame progress is measured from frames delivered to FFmpeg; final mux progress uses FFmpeg out_time_ms. */
+if (!source.includes('function runWithProgress(j, cmd, args, totalMs, onProgress)')) {
+  const marker = 'async function renderJob(j) {';
+  const helper = [
+    'function runWithProgress(j, cmd, args, totalMs, onProgress) {',
+    '  return new Promise((resolve, reject) => {',
+    "    const pr = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });",
+    '    j.procs.add(pr);',
+    "    let err = ''; let buffer = '';",
+    "    pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'out_time_ms') { const n = Number(value); if (Number.isFinite(n)) onProgress(Math.max(0, n / 1000)); } } });",
+    "    pr.stderr.on('data', (d) => { err = (err + d).slice(-1500); });",
+    "    pr.on('error', (e) => { j.procs.delete(pr); reject(e); });",
+    "    pr.on('close', (code) => { j.procs.delete(pr); code === 0 ? resolve() : reject(new Error(cmd + ' failed: ' + err.slice(-400))); });",
+    '  });',
+    '}',
+    ''
+  ].join('\\n');
+  if (!source.includes(marker)) throw new Error('renderJob insertion marker missing');
+  source = source.replace(marker, helper + marker);
+}
+
+const renderStartOld = [
+  '  const total = spec.frameCount;',
+  '  const fps = spec.fps;',
+  '  let cancelled = false;',
+  '  j.cancel = () => { cancelled = true; };',
+  "  setState(j, { state: 'rendering', progress: 0.01, message: 'Starting the renderer', updatedAt: Date.now() });"
+].join('\\n');
+const renderStartNew = [
+  '  const total = spec.frameCount;',
+  '  const fps = spec.fps;',
+  '  const renderStartedAt = Date.now();',
+  '  let cancelled = false;',
+  '  j.cancel = () => { cancelled = true; };',
+  "  setState(j, { state: 'rendering', progress: 0.01, etaSeconds: null, startedAt: renderStartedAt, message: 'Starting the renderer', updatedAt: Date.now() });"
+].join('\\n');
+if (source.includes(renderStartOld)) source = source.replace(renderStartOld, renderStartNew);
+else if (!source.includes('const renderStartedAt = Date.now();')) throw new Error('render start marker missing');
+
+const updateOld = [
+  '      const d = done.reduce((a, b) => a + b, 0);',
+  '      const pr = 0.05 + 0.85 * (d / total);',
+  '      setState(j, { progress: pr, message: `Rendering frame ${d} of ${total}` });'
+].join('\\n');
+const updateNew = [
+  '      const d = done.reduce((a, b) => a + b, 0);',
+  '      const pr = 0.05 + 0.85 * (d / total);',
+  '      const elapsedSeconds = Math.max(0.001, (Date.now() - renderStartedAt) / 1000);',
+  '      const framesPerSecond = d > 0 ? d / elapsedSeconds : 0;',
+  '      const etaSeconds = framesPerSecond > 0 ? Math.max(0, Math.ceil((total - d) / framesPerSecond)) : null;',
+  "      setState(j, { progress: pr, etaSeconds, message: 'Rendering frame ' + d + ' of ' + total, updatedAt: Date.now() });"
+].join('\\n');
+if (source.includes(updateOld)) source = source.replace(updateOld, updateNew);
+else if (!source.includes('const framesPerSecond = d > 0')) throw new Error('frame progress update marker missing');
+
+const joinOld = [
+  "    setState(j, { message: 'Joining video and audio', progress: 0.92 });",
+  "    const list = path.join(j.dir, 'list.txt');"
+].join('\\n');
+const joinNew = [
+  '    const joinStartedAt = Date.now();',
+  "    setState(j, { message: 'Joining video and audio', progress: 0.92, etaSeconds: null, updatedAt: Date.now() });",
+  "    const list = path.join(j.dir, 'list.txt');"
+].join('\\n');
+if (source.includes(joinOld)) source = source.replace(joinOld, joinNew);
+else if (!source.includes('const joinStartedAt = Date.now();')) throw new Error('join phase marker missing');
+
+const muxOld = [
+  "    await run(j, 'ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list,",
+  "      '-f', 's16le', '-ar', String(rate), '-ac', '2', '-i', rawAudio,",
+  "      '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', final]);"
+].join('\\n');
+const muxNew = [
+  '    const totalMs = Math.max(1, Number(spec.masterClockMs || (total / fps * 1000)));',
+  '    let lastMuxUpdate = 0;',
+  "    await runWithProgress(j, 'ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list,",
+  "      '-f', 's16le', '-ar', String(rate), '-ac', '2', '-i', rawAudio,",
+  "      '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', final], totalMs, (outMs) => {",
+  '        const now = Date.now(); if (now - lastMuxUpdate < 1000 && outMs < totalMs) return; lastMuxUpdate = now;',
+  '        const ratio = Math.max(0, Math.min(1, outMs / totalMs));',
+  '        const elapsedSeconds = Math.max(0.001, (now - joinStartedAt) / 1000);',
+  '        const outputSeconds = outMs / 1000;',
+  '        const speed = outputSeconds / elapsedSeconds;',
+  '        const etaSeconds = speed > 0 ? Math.max(0, Math.ceil((totalMs / 1000 - outputSeconds) / speed)) : null;',
+  "        setState(j, { progress: 0.92 + 0.07 * ratio, etaSeconds, message: 'Finalizing MP4 (' + Math.round(ratio * 100) + '%)', updatedAt: now });",
+  '      });'
+].join('\\n');
+if (source.includes(muxOld)) source = source.replace(muxOld, muxNew);
+else if (!source.includes("runWithProgress(j, 'ffmpeg'")) throw new Error('final mux command marker missing');
+
+source = source.replace("setState(j, { state: 'done', progress: 1, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });", "setState(j, { state: 'done', progress: 1, etaSeconds: 0, message: 'Video ready', size: fs.statSync(final).size, updatedAt: Date.now() });");
+source = source.replace("setState(j, { state: 'failed', message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() });", "setState(j, { state: 'failed', etaSeconds: null, message: String(e?.message || e).slice(0, 300), updatedAt: Date.now() });");
+source = source.replace("state: j.state, progress: j.progress || 0,", "state: j.state === 'rendering' ? 'processing' : j.state === 'done' ? 'completed' : j.state, progress: j.progress || 0, etaSeconds: Number.isFinite(j.etaSeconds) ? j.etaSeconds : null,");
+source = source.replace("state: j.state, progress: j.progress, message: j.message, size: j.size || 0,", "state: j.state === 'rendering' ? 'processing' : j.state === 'done' ? 'completed' : j.state, progress: j.progress, etaSeconds: Number.isFinite(j.etaSeconds) ? j.etaSeconds : null, message: j.message, size: j.size || 0,");
+if (!source.includes("state: j.state === 'rendering' ? 'processing'")) throw new Error('public state mapping not applied');
 
 fs.writeFileSync(file, source);
 console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
