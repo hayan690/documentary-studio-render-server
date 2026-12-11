@@ -345,7 +345,7 @@ if (!source.includes('function spawnWithFrameProgress(j, args, onFrame)')) {
     "  const pr = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });",
     '  j.procs.add(pr);',
     "  let err = ''; let buffer = '';",
-    "  pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\\\\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'frame') { const n = Number(value); if (Number.isFinite(n)) onFrame(Math.max(0, n)); } } });",
+    "  pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'frame') { const n = Number(value); if (Number.isFinite(n)) onFrame(Math.max(0, n)); } } });",
     "  pr.stderr.on('data', (d) => { err = (err + d).slice(-1500); });",
     "  const finished = new Promise((resolve, reject) => {",
     "    pr.on('error', (e) => { j.procs.delete(pr); reject(e); });",
@@ -354,7 +354,7 @@ if (!source.includes('function spawnWithFrameProgress(j, args, onFrame)')) {
     '  return { process: pr, finished };',
     '}',
     ''
-  ].join('\\n');
+  ].join('\n');
   if (!source.includes(marker)) throw new Error('renderJob insertion marker missing for frame progress');
   source = source.replace(marker, helper + marker);
 }
