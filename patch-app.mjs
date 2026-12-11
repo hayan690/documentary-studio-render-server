@@ -557,6 +557,17 @@ if (!app3.includes("ensureCloudPushSubscription")) {
     return "import { " + imports.join(", ") + " } from " + quote + modulePath + quote + ";";
   });
 }
+const notificationPattern3 = /    try \{\s*if \('Notification' in window && Notification\.permission === 'default'\) void Notification\.requestPermission\(\);\s*\} catch \{\s*\/\* ignore \*\/\s*\}/;
+if (notificationPattern3.test(app3)) {
+  app3 = app3.replace(notificationPattern3, [
+    '    try {',
+    '      await ensureCloudPushSubscription(cloudCfg).catch(() => false);',
+    '    } catch {',
+    '      /* ignore */',
+    '    }'
+  ].join('\n'));
+}
+if (!app3.includes('await ensureCloudPushSubscription(cloudCfg)')) throw new Error('Cloud render handler did not register background notifications.');
 const submitCallMarker3 = "      const id = await submitCloudJob({";
 if (app3.includes(submitCallMarker3) && !app3.includes("await ensureCloudPushSubscription(cloudCfg)")) {
   app3 = app3.replace(submitCallMarker3, "      await ensureCloudPushSubscription(cloudCfg).catch(() => false);\n" + submitCallMarker3);
