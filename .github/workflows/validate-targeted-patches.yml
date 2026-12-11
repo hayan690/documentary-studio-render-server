@@ -1,0 +1,35 @@
+name: Validate targeted source patches
+
+on:
+  push:
+    branches:
+      - inspect/persistent-render-diagnosis
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Extract existing source archives
+        run: |
+          set -euo pipefail
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/server
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/app
+      - name: Apply server and client patches
+        run: |
+          set -euo pipefail
+          node patch-server.mjs /tmp/server/render-server.mjs
+          node --check /tmp/server/render-server.mjs
+          node patch-app.mjs /tmp/app
+      - name: Build Android client bundle
+        run: |
+          set -euo pipefail
+          cd /tmp/app
+          npm install --ignore-scripts
+          npm run build
