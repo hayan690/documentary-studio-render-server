@@ -314,8 +314,9 @@ if (!mobile2.includes('Server render progress')) {
 `;
   const exportAt = mobile2.indexOf(exportMarker);
   const exportSheetTag = mobile2.indexOf('<SheetFrame', exportAt);
-  const exportSheetTagEnd = mobile2.indexOf('>', exportSheetTag);
-  if (exportAt < 0 || exportSheetTag < 0 || exportSheetTagEnd < 0) throw new Error('Could not locate Export sheet frame for progress UI.');
+  const exportSheetTagClose = mobile2.indexOf(')}>', exportSheetTag);
+  const exportSheetTagEnd = exportSheetTagClose < 0 ? -1 : exportSheetTagClose + 2;
+  if (exportAt < 0 || exportSheetTag < 0 || exportSheetTagEnd < 0) throw new Error('Could not locate Export sheet frame closing bracket for progress UI.');
   mobile2 = mobile2.slice(0, exportSheetTagEnd + 1) + progressUi + mobile2.slice(exportSheetTagEnd + 1);
 }
 fs.writeFileSync(mobilePath2, mobile2);
