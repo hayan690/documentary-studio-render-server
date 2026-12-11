@@ -25,8 +25,10 @@ jobs:
       - name: Apply targeted patches
         run: |
           set -euo pipefail
+          node --check patch-app.mjs
+          node --check patch-server.mjs
           node patch-app.mjs /tmp/build/appsrc
-          node /tmp/build/patch-server.mjs /tmp/build/render-server.mjs
+          node patch-server.mjs /tmp/build/render-server.mjs
           node --check /tmp/build/render-server.mjs
       - name: Build client bundle using production build dependencies
         run: |
