@@ -60,16 +60,18 @@ jobs:
             if curl -fsS http://127.0.0.1:8080/api/health >/dev/null; then break; fi
             sleep 1
           done
-          curl -fsS -c /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/session >/dev/null
+          SESSION_HEADERS=$(curl -sS -D - -o /dev/null -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/session)
+          COOKIE_A=$(printf '%s\n' "$SESSION_HEADERS" | sed -n 's/^Set-Cookie: docstudio_session=\([^;]*\).*/\1/p' | tr -d '\r')
+          test -n "$COOKIE_A"
           LOOKUP=$(printf '{"hashes":["%s"]}' "$HASH")
-          curl -fsS -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-before.json
-          curl -fsS -X PUT -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/asset.bin http://127.0.0.1:8080/api/assets/$HASH >/tmp/asset-upload.json
-          curl -fsS -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-after.json
+          curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-before.json
+          curl -fsS -X PUT -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/asset.bin http://127.0.0.1:8080/api/assets/$HASH >/tmp/asset-upload.json
+          curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-after.json
           node -e 'const d=require("/tmp/lookup-after.json"); if(!d.existing.includes(process.argv[1])) process.exit(1)' "$HASH"
-          JOB=$(curl -fsS -X POST -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs)
+          JOB=$(curl -fsS -X POST -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs)
           JOB_ID=$(node -e 'console.log(JSON.parse(process.argv[1]).id)' "$JOB")
           SPEC=$(printf '{"width":1920,"height":1080,"fps":30,"masterClockMs":1000,"frameCount":30,"clips":[],"voice":null,"music":null,"sfxFiles":{},"assetRefs":{"sample":"%s"}}' "$HASH")
-          curl -fsS -X PUT -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$SPEC" http://127.0.0.1:8080/api/render/jobs/$JOB_ID/spec >/dev/null
+          curl -fsS -X PUT -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$SPEC" http://127.0.0.1:8080/api/render/jobs/$JOB_ID/spec >/dev/null
           test -s /tmp/docstudio-data/$JOB_ID/assets/sample
           kill $SERVER_PID
           wait $SERVER_PID 2>/dev/null || true
@@ -81,9 +83,11 @@ jobs:
             if curl -fsS http://127.0.0.1:8080/api/health >/dev/null; then break; fi
             sleep 1
           done
-          STATUS=$(curl -fsS -b /tmp/cookie-a -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
+          STATUS=$(curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
           node -e 'const d=JSON.parse(process.argv[1]); if(d.id!==process.argv[2]) process.exit(1)' "$STATUS" "$JOB_ID"
-          curl -fsS -c /tmp/cookie-b -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/session >/dev/null
-          CODE=$(curl -sS -o /tmp/other-session.json -w '%{http_code}' -b /tmp/cookie-b -H 'Origin: http://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
+          SESSION_HEADERS_B=$(curl -sS -D - -o /dev/null -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/session)
+          COOKIE_B=$(printf '%s\n' "$SESSION_HEADERS_B" | sed -n 's/^Set-Cookie: docstudio_session=\([^;]*\).*/\1/p' | tr -d '\r')
+          test -n "$COOKIE_B"
+          CODE=$(curl -sS -o /tmp/other-session.json -w '%{http_code}' -H "Cookie: docstudio_session=$COOKIE_B" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
           test "$CODE" = "404"
           echo "Persistent job/session recovery and owner-scoped asset reuse passed."
