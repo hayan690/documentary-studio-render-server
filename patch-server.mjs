@@ -337,6 +337,69 @@ source = source.replace(
   "browser-session isolation (account login not configured)"
 );
 
+/* Make chunk progress reflect frames FFmpeg actually encoded, not merely frames written to stdin. */
+if (!source.includes('function spawnWithFrameProgress(j, args, onFrame)')) {
+  const marker = 'async function renderJob(j) {';
+  const helper = [
+    'function spawnWithFrameProgress(j, args, onFrame) {',
+    "  const pr = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });",
+    '  j.procs.add(pr);',
+    "  let err = ''; let buffer = '';",
+    "  pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\\\\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'frame') { const n = Number(value); if (Number.isFinite(n)) onFrame(Math.max(0, n)); } } });",
+    "  pr.stderr.on('data', (d) => { err = (err + d).slice(-1500); });",
+    "  const finished = new Promise((resolve, reject) => {",
+    "    pr.on('error', (e) => { j.procs.delete(pr); reject(e); });",
+    "    pr.on('close', (code) => { j.procs.delete(pr); code === 0 ? resolve() : reject(new Error('ffmpeg failed: ' + err.slice(-400))); });",
+    '  });',
+    '  return { process: pr, finished };',
+    '}',
+    ''
+  ].join('\\n');
+  if (!source.includes(marker)) throw new Error('renderJob insertion marker missing for frame progress');
+  source = source.replace(marker, helper + marker);
+}
+
+const chunkOld = [
+  '      let ff;',
+  "      const finished = run(j, 'ffmpeg', ['-y', '-v', 'error', '-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-',",
+  "        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', String(fps * 2), '-keyint_min', String(fps * 2),",
+  "        '-threads', String(Math.max(1, Math.floor(os.cpus().length / W))), '-an', '-movflags', '+faststart', out], { onSpawn: (p) => { ff = p; } });",
+  '      await new Promise((r) => setImmediate(r));',
+  "      ff.stdin.on('error', () => {});",
+  '      for (let f = a; f < b; f++) {',
+  "        if (cancelled) throw new Error('cancelled');",
+  '        const b64 = await page.evaluate((n) => window.R.frame(n), f);',
+  "        const buf = Buffer.from(b64, 'base64');",
+  "        if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r));",
+  '        done[w]++;',
+  '        if (done[w] % 20 === 0) update();',
+  '      }',
+  '      ff.stdin.end();',
+  '      await finished;',
+  '      await page.close();'
+].join('\n');
+const chunkNew = [
+  '      const encoder = spawnWithFrameProgress(j, [\'-y\', \'-v\', \'error\', \'-f\', \'image2pipe\', \'-framerate\', String(fps), \'-c:v\', \'mjpeg\', \'-i\', \'-\',',
+  "        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', String(fps * 2), '-keyint_min', String(fps * 2),",
+  "        '-threads', String(Math.max(1, Math.floor(os.cpus().length / W))), '-an', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out],",
+  '        (frame) => { done[w] = Math.max(done[w], Math.min(b - a, frame)); update(); });',
+  '      const ff = encoder.process;',
+  '      await new Promise((r) => setImmediate(r));',
+  "      ff.stdin.on('error', () => {});",
+  '      for (let f = a; f < b; f++) {',
+  "        if (cancelled) throw new Error('cancelled');",
+  '        const b64 = await page.evaluate((n) => window.R.frame(n), f);',
+  "        const buf = Buffer.from(b64, 'base64');",
+  "        if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r));",
+  '      }',
+  '      ff.stdin.end();',
+  '      await encoder.finished;',
+  '      done[w] = b - a; update();',
+  '      await page.close();'
+].join('\n');
+if (source.includes(chunkOld)) source = source.replace(chunkOld, chunkNew);
+else if (!source.includes('spawnWithFrameProgress(j, [')) throw new Error('chunk encoder block marker missing');
+
 /* Durable progress and ETA. Frame progress is measured from frames delivered to FFmpeg; final mux progress uses FFmpeg out_time_ms. */
 if (!source.includes('function runWithProgress(j, cmd, args, totalMs, onProgress)')) {
   const marker = 'async function renderJob(j) {';
