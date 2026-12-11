@@ -31,7 +31,7 @@ jobs:
           echo '=== CLIENT SERVER RENDER CONTRACT ==='
           sed -n '1,240p' /tmp/build/appsrc/src/serverRender.ts
           echo '=== TIMELINE TYPES ==='
-          grep -n -A35 -B5 -E 'interface SubtitleCue|type SubtitleCue|interface TimelineClip|type TimelineClip' /tmp/build/appsrc/src/types/studio.ts /tmp/build/appsrc/src/lib/renderer.ts || true
+          grep -n -A45 -B5 -E 'interface Cue|type Cue|interface VideoClip|type VideoClip|interface TimelineClip|type TimelineClip|type TransitionId' /tmp/build/appsrc/src/types/studio.ts /tmp/build/appsrc/src/lib/renderer.ts || true
           echo '=== CLIP RESOLUTION ==='
           grep -R -n -A55 -B5 'resolveRenderClips' /tmp/build/appsrc/src | head -180 || true
           echo '=== APP CLOUD RENDER HANDLER ==='
