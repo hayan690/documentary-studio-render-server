@@ -22,31 +22,34 @@ jobs:
           mkdir -p /tmp/build/appsrc
           unzip -q documentary-studio-render-server-fixed.zip -d /tmp/build
           unzip -q "documentary-studio-source (2).zip" -d /tmp/build/appsrc
-      - name: Apply targeted patches
+      - name: Apply client patches and build the production bundle
         run: |
           set -euo pipefail
           node --check patch-app.mjs
           node --check patch-server.mjs
           node patch-app.mjs /tmp/build/appsrc
-          node patch-server.mjs /tmp/build/render-server.mjs
-          node --check /tmp/build/render-server.mjs
-      - name: Build client bundle using production build dependencies
-        run: |
-          set -euo pipefail
           npm install --prefix /opt/npm-tools --no-audit --no-fund esbuild tailwindcss@4 react@19 react-dom@19 motion@12
           cd /tmp/build/appsrc
           node build.mjs
           test -s studio.html
           test -s server/public/render.js
-      - name: Verify server patch markers
+          mkdir -p /tmp/build/public
+          cp studio.html /tmp/build/public/index.html
+          cp server/public/render.js /tmp/build/public/render.js
+          cp server/public/render.html /tmp/build/public/render.html
+      - name: Patch and syntax-check the render server
         run: |
           set -euo pipefail
+          node patch-server.mjs /tmp/build/render-server.mjs
+          node --check /tmp/build/render-server.mjs
           grep -q 'function runWithProgress' /tmp/build/render-server.mjs
           grep -q 'etaSeconds' /tmp/build/render-server.mjs
           grep -q '/api/assets/lookup' /tmp/build/render-server.mjs
           grep -q 'assetRefs' /tmp/build/render-server.mjs
           grep -q '.browser-session-secret' /tmp/build/render-server.mjs
-      - name: Test persistent sessions, asset reuse and job recovery
+          grep -q '/api/push/subscribe' /tmp/build/render-server.mjs
+          test -s /tmp/build/public/sw.js
+      - name: Test persistent sessions, asset reuse, job recovery and Web Push
         run: |
           set -euo pipefail
           cd /tmp/build
@@ -63,6 +66,12 @@ jobs:
           SESSION_HEADERS=$(curl -sS -D - -o /dev/null -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/session)
           COOKIE_A=$(printf '%s\n' "$SESSION_HEADERS" | sed -n 's/^Set-Cookie: docstudio_session=\([^;]*\).*/\1/p' | tr -d '\r')
           test -n "$COOKIE_A"
+          curl -fsS http://127.0.0.1:8080/sw.js >/tmp/sw.js
+          grep -q "addEventListener('push'" /tmp/sw.js
+          PUSH_KEY_A=$(curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/push/public-key | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).publicKey))')
+          test -n "$PUSH_KEY_A"
+          SUB=$(printf '{"endpoint":"https://fcm.googleapis.com/fcm/send/ci-test","keys":{"p256dh":"dGVzdA","auth":"dGVzdA"}}')
+          curl -fsS -X POST -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$SUB" http://127.0.0.1:8080/api/push/subscribe >/tmp/push-sub.json
           LOOKUP=$(printf '{"hashes":["%s"]}' "$HASH")
           curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$LOOKUP" http://127.0.0.1:8080/api/assets/lookup >/tmp/lookup-before.json
           curl -fsS -X PUT -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/asset.bin http://127.0.0.1:8080/api/assets/$HASH >/tmp/asset-upload.json
@@ -85,9 +94,11 @@ jobs:
           done
           STATUS=$(curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
           node -e 'const d=JSON.parse(process.argv[1]); if(d.id!==process.argv[2]) process.exit(1)' "$STATUS" "$JOB_ID"
+          PUSH_KEY_B=$(curl -fsS -H "Cookie: docstudio_session=$COOKIE_A" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/push/public-key | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).publicKey))')
+          test "$PUSH_KEY_A" = "$PUSH_KEY_B"
           SESSION_HEADERS_B=$(curl -sS -D - -o /dev/null -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/session)
           COOKIE_B=$(printf '%s\n' "$SESSION_HEADERS_B" | sed -n 's/^Set-Cookie: docstudio_session=\([^;]*\).*/\1/p' | tr -d '\r')
           test -n "$COOKIE_B"
           CODE=$(curl -sS -o /tmp/other-session.json -w '%{http_code}' -H "Cookie: docstudio_session=$COOKIE_B" -H 'Origin: https://127.0.0.1:8080' http://127.0.0.1:8080/api/render/jobs/$JOB_ID)
           test "$CODE" = "404"
-          echo "Persistent job/session recovery and owner-scoped asset reuse passed."
+          echo "Persistent sessions, owner-scoped assets, restart recovery and Web Push subscription passed."
