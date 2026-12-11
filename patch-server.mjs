@@ -271,7 +271,7 @@ if (!source.includes('function runWithProgress(j, cmd, args, totalMs, onProgress
     "    const pr = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });",
     '    j.procs.add(pr);',
     "    let err = ''; let buffer = '';",
-    "    pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'out_time_ms') { const n = Number(value); if (Number.isFinite(n)) onProgress(Math.max(0, n / 1000)); } } });",
+    "    pr.stdout.on('data', (chunk) => { buffer += chunk.toString('utf8'); let at; while ((at = buffer.indexOf('\\n')) >= 0) { const line = buffer.slice(0, at).trim(); buffer = buffer.slice(at + 1); const split = line.indexOf('='); if (split < 1) continue; const key = line.slice(0, split); const value = line.slice(split + 1); if (key === 'out_time_ms') { const n = Number(value); if (Number.isFinite(n)) onProgress(Math.max(0, n / 1000)); } } });",
     "    pr.stderr.on('data', (d) => { err = (err + d).slice(-1500); });",
     "    pr.on('error', (e) => { j.procs.delete(pr); reject(e); });",
     "    pr.on('close', (code) => { j.procs.delete(pr); code === 0 ? resolve() : reject(new Error(cmd + ' failed: ' + err.slice(-400))); });",
