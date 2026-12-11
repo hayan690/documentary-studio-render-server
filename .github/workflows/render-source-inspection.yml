@@ -10,6 +10,16 @@ jobs:
         run: |
           set -euo pipefail
           BASE="https://documentary-studio-render-server-production.up.railway.app"
+          echo "=== WAIT FOR THE NEW RAILWAY BUILD ==="
+          HEALTH=""
+          for i in $(seq 1 90); do
+            HEALTH=$(curl -fsS "$BASE/api/health" || true)
+            if echo "$HEALTH" | grep -q '"authMode":"browser-session"'; then break; fi
+            sleep 2
+          done
+          echo "$HEALTH"
+          echo "$HEALTH" | grep -q '"perSessionIsolation":true'
+          echo "$HEALTH" | grep -q '"perUserIsolation":false'
           echo "=== APP ROOT ==="
           curl -fsS -D /tmp/app-headers "$BASE/" -o /tmp/app.html
           head -n 1 /tmp/app-headers
@@ -22,9 +32,16 @@ jobs:
           echo "=== RENDER PAGE ==="
           curl -fsS "$BASE/render/render.html" | head -c 120
           echo
+          echo "=== SERVICE WORKER ==="
+          curl -fsS "$BASE/sw.js" -o /tmp/sw.js
+          grep -q "addEventListener('push'" /tmp/sw.js
           echo "=== CREATE BROWSER SESSION ==="
           curl -fsS -c /tmp/docstudio-owner.cookies -H "Origin: $BASE" "$BASE/api/session" | tee /tmp/session.json
           grep -q '"ok":true' /tmp/session.json
+          echo "=== PUSH PUBLIC KEY ==="
+          curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" "$BASE/api/push/public-key" | python -c "import json,sys; d=json.load(sys.stdin); assert len(d.get('publicKey','')) > 20"
+          echo "=== ASSET LOOKUP ==="
+          curl -fsS -b /tmp/docstudio-owner.cookies -H "Origin: $BASE" -H "Content-Type: application/json" -d '{"hashes":[]}' "$BASE/api/assets/lookup" | python -c "import json,sys; d=json.load(sys.stdin); assert isinstance(d.get('existing'),list)"
           echo
           echo "=== OWNER RENDER HISTORY ==="
           curl -fsS -b /tmp/docstudio-owner.cookies "$BASE/api/render/jobs" | tee /tmp/history.json
