@@ -399,6 +399,7 @@ projectDb3 = projectDb3.replace(
   'export interface SerializedSfxMeta {\n  name: string;\n  file: Blob;\n  meta?: SfxMetadata;\n}',
   'export interface SerializedSfxMeta {\n  name: string;\n  file: Blob;\n  assetHash?: string;\n  meta?: SfxMetadata;\n}'
 );
+projectDb3 = projectDb3.replace(/(images:\\s*Array<\\{\\s*id: string;\\s*name: string;\\s*archivePath: string;)/, '$1\\n    thumb?: string;\\n    assetHash?: string;');
 projectDb3 = projectDb3.replace(
   '    archivePath: string;\n    prompt: number | null;',
   '    archivePath: string;\n    thumb?: string;\n    assetHash?: string;\n    prompt: number | null;'
@@ -532,7 +533,7 @@ app3 = app3.replace(
   'music: musicAsset ? { id: musicAsset.id, file: musicAsset.file, name: musicAsset.name, assetHash: musicAsset.assetHash } : null,'
 );
 app3 = app3.replace(
-  '      );\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });',
+  '      );\n      await saveProjectToDb(buildPayloadFromRefs());\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });\n      void refreshCloudHistory();',
   '      );\n      await saveProjectToDb(buildPayloadFromRefs());\n      setCloud({ ...CLOUD_IDLE, phase: \'queued\', jobId: id, message: \'Uploaded. The server is starting.\' });'
 );
 const downloadPattern3 = /  const handleCloudDownload = async \(\) => \{[\s\S]*?\n  \};/;
@@ -556,6 +557,10 @@ cloud3 = cloud3.replace('  size: number;\n}', '  size: number;\n  etaSeconds: nu
 cloud3 = cloud3.replace(
   "export const CLOUD_IDLE: CloudState = { phase: 'idle', progress: 0, message: '', jobId: '', size: 0 };",
   "export const CLOUD_IDLE: CloudState = { phase: 'idle', progress: 0, message: '', jobId: '', size: 0, etaSeconds: null };"
+);
+cloud3 = cloud3.replace(
+  'id: string; title: string; state: CloudPhase; progress: number; message: string;',
+  'id: string; title: string; state: CloudPhase | "processing" | "completed"; progress: number; message: string;'
 );
 cloud3 = cloud3.replace(
   '  fps: number; size: number; downloadable: boolean;',
