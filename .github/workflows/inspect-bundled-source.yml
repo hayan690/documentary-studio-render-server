@@ -1,0 +1,35 @@
+name: Inspect bundled source for render diagnosis
+
+on:
+  push:
+    branches:
+      - inspect/persistent-render-diagnosis
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and locate relevant implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q documentary-studio-render-server-fixed.zip -d /tmp/server-bundle
+          unzip -q "documentary-studio-source (2).zip" -d /tmp/client-bundle
+          echo "=== SERVER FILES ==="
+          find /tmp/server-bundle -maxdepth 3 -type f -printf '%P %s bytes\n' | sort
+          echo "=== SERVER ENTRYPOINT MARKERS ==="
+          grep -nE 'DATA_DIR|const jobs|new Map|queue =|function setState|function pump|authenticate\(|/api/render/jobs|spawn\(|ffmpeg|setInterval|createServer|listen\(' /tmp/server-bundle/render-server.mjs || true
+          echo "=== CLIENT FILES ==="
+          find /tmp/client-bundle -maxdepth 3 -type f | head -80
+          echo "=== CLIENT RENDER / PROJECT MARKERS ==="
+          grep -R -nE 'getCloudJob|cloudResultUrl|handleCloudRender|startMp4Export|hydrateProjectPayload|loadImageAsset|openProject|decodeImage' /tmp/client-bundle/src 2>/dev/null | head -160 || true
+          echo "=== SERVER ENTRYPOINT LINE COUNT ==="
+          wc -l /tmp/server-bundle/render-server.mjs
+          echo "=== CLIENT CLOUD RENDER SOURCE LINE COUNT ==="
+          wc -l /tmp/client-bundle/src/lib/cloudRender.ts
+          echo "=== CLIENT PROJECT DB SOURCE LINE COUNT ==="
+          wc -l /tmp/client-bundle/src/lib/projectDb.ts
