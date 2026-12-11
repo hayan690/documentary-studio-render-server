@@ -201,7 +201,7 @@ if (!source.includes("p === '/api/assets/lookup'")) {
     '          let storedPath = temp; let storedType = String(req.headers["content-type"] || "application/octet-stream");',
     '          if (storedType.startsWith("image/") && size > 1500000) {',
     '            const optimized = temp + ".jpg";',
-    '            await run({ procs: new Set() }, "ffmpeg", ["-y", "-v", "error", "-i", temp, "-vf", "scale=1920:1920:force_original_aspect_ratio=decrease", "-q:v", "2", "-frames:v", "1", "-threads", "1", optimized], { stdio: ["ignore", "ignore", "pipe"] });',
+    '            await run({ procs: new Set() }, "ffmpeg", ["-y", "-v", "error", "-i", temp, "-vf", "scale=1920:1920:force_original_aspect_ratio=decrease", "-q:v", "2", "-frames:v", "1", "-threads", "1", optimized], { onSpawn: (pr) => pr.stdin.end() });',
     '            fs.rmSync(temp, { force: true }); storedPath = optimized; storedType = "image/jpeg";',
     '          }',
     '          if (fs.existsSync(target)) { fs.rmSync(storedPath, { force: true }); return reply(200, { ok: true, cached: true, size: fs.statSync(target).size }); }',
