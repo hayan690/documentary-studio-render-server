@@ -28,3 +28,10 @@ jobs:
           grep -nE 'render/jobs|function handle|async function handle|start.*POST|state.*render' "$FILE" | tail -100 || true
           echo "=== RUNNER LAUNCH AND SERVER LISTEN ==="
           tail -160 "$FILE"
+          echo "=== APPLY THE CURRENT PATCHER TO THE ACTUAL SERVER ==="
+          cp "$FILE" /tmp/server/render-server-generated.mjs
+          node patch-server.mjs /tmp/server/render-server-generated.mjs
+          node --check /tmp/server/render-server-generated.mjs
+          grep -nE 'function spawnWithFrameProgress|function runWithProgress|out_time_ms|progress.*pipe:1|etaSeconds|framesPerSecond' /tmp/server/render-server-generated.mjs | tail -50
+          echo "=== GENERATED PROGRESS PARSER ESCAPES ==="
+          grep -n "buffer.indexOf" /tmp/server/render-server-generated.mjs
