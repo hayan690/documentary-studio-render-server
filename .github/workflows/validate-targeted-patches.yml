@@ -28,6 +28,12 @@ jobs:
           node --check patch-app.mjs
           node --check patch-server.mjs
           node patch-app.mjs /tmp/build/appsrc
+          echo '=== CLIENT SERVER RENDER CONTRACT ==='
+          sed -n '1,240p' /tmp/build/appsrc/src/serverRender.ts
+          echo '=== APP CLOUD RENDER HANDLER ==='
+          sed -n '1290,1395p' /tmp/build/appsrc/src/App.tsx
+          echo '=== CLOUD SUBMISSION SPEC ==='
+          sed -n '1,260p' /tmp/build/appsrc/src/lib/cloudRender.ts
           npm install --prefix /opt/npm-tools --no-audit --no-fund esbuild tailwindcss@4 react@19 react-dom@19 motion@12
           cd /tmp/build/appsrc
           node build.mjs
