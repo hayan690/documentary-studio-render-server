@@ -34,6 +34,8 @@ jobs:
           grep -n -A45 -B5 -E 'interface Cue|type Cue|interface VideoClip|type VideoClip|interface TimelineClip|type TimelineClip|type TransitionId' /tmp/build/appsrc/src/types/studio.ts /tmp/build/appsrc/src/lib/renderer.ts || true
           echo '=== CLIP RESOLUTION ==='
           grep -R -n -A55 -B5 'resolveRenderClips' /tmp/build/appsrc/src | head -180 || true
+          echo '=== AUDIO AND RENDER DEFAULTS ==='
+          grep -R -n -A70 -B8 -E 'renderMasterAudioBuffer|DEFAULT_DUCKING|DEFAULT_SUBTITLE_STYLE|resolveRenderClips|createAudioAsset' /tmp/build/appsrc/src/lib /tmp/build/appsrc/src/App.tsx | head -420 || true
           echo '=== APP CLOUD RENDER HANDLER ==='
           sed -n '1290,1395p' /tmp/build/appsrc/src/App.tsx
           echo '=== CLOUD SUBMISSION SPEC ==='
