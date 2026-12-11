@@ -399,7 +399,7 @@ projectDb3 = projectDb3.replace(
   'export interface SerializedSfxMeta {\n  name: string;\n  file: Blob;\n  meta?: SfxMetadata;\n}',
   'export interface SerializedSfxMeta {\n  name: string;\n  file: Blob;\n  assetHash?: string;\n  meta?: SfxMetadata;\n}'
 );
-projectDb3 = projectDb3.replace(/(images:\\s*Array<\\{\\s*id: string;\\s*name: string;\\s*archivePath: string;)/, '$1\\n    thumb?: string;\\n    assetHash?: string;');
+projectDb3 = projectDb3.replace(/(images:\s*Array<\{\s*id: string;\s*name: string;\s*archivePath: string;)/, '$1\n    thumb?: string;\n    assetHash?: string;');
 projectDb3 = projectDb3.replace(
   '    archivePath: string;\n    prompt: number | null;',
   '    archivePath: string;\n    thumb?: string;\n    assetHash?: string;\n    prompt: number | null;'
