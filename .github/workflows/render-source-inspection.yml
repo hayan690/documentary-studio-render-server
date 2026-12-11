@@ -50,6 +50,13 @@ jobs:
           echo "=== GENERATE PRODUCTION RENDER FIXTURES ==="
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg
+          echo "=== VERIFY SESSION COOKIE SURVIVES DEPLOY RESTART ==="
+          BEFORE_SESSION=$(awk '$6=="docstudio_session"{print $7}' /tmp/docstudio-owner.cookies | tail -1)
+          curl -fsS -b /tmp/docstudio-owner.cookies -c /tmp/docstudio-owner.cookies -H "Origin: $BASE" "$BASE/api/session" >/tmp/session-after-deploy.json
+          AFTER_SESSION=$(awk '$6=="docstudio_session"{print $7}' /tmp/docstudio-owner.cookies | tail -1)
+          test -n "$BEFORE_SESSION"
+          test "$BEFORE_SESSION" = "$AFTER_SESSION"
+          curl -fsS "$BASE/api/health" >/dev/null
           ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=1 -frames:v 1 -q:v 7 /tmp/railway-smoke.jpg
           ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1" -ac 2 -c:a pcm_s16le /tmp/railway-smoke.wav
           IMAGE_HASH=$(sha256sum /tmp/railway-smoke.jpg | awk '{print $1}')
