@@ -36,15 +36,7 @@ app = app.replace("if (finished % 25 === 0 || finished === todo.length) {", "if 
 app = app.replace(imageWorkerEnd, "    // Decode fewer images at once on phones to prevent Android memory/CPU spikes with 600+ files.\n    const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);\n    const previewWorkers = isPhone ? 1 : 2;\n    await Promise.all(Array.from({ length: previewWorkers }, () => bgWorker()));");
 const exportMarker = "  const startMp4Export = async () => {\n    if (playing || exporting) return;";
 if (!app.includes(exportMarker)) throw new Error('Could not find main MP4 export handler.');
-// Route the primary Export action to the server renderer instead of saturating Android with local encoding.
-const exportBlock = /  const startMp4Export = async \(\) => \{[\s\S]*?\n  \};\n\n  const handleSaveVideo = \(\) => \{/;
-if (!exportBlock.test(app)) throw new Error('Could not safely replace the primary export handler.');
-app = app.replace(exportBlock, `  const startMp4Export = async () => {
-    if (playing || exporting || cloud.phase === 'uploading') return;
-    await handleCloudRender();
-  };
-
-  const handleSaveVideo = () => {`);
+// Primary Export stays local on the phone (server render is its own button).
 fs.writeFileSync(appPath, app);
 
 const mobilePath = path.join(root, 'src/components/MobileStudioView.tsx');
