@@ -175,5 +175,12 @@ replaceOnce(
   'duplicate asset upload'
 );
 
+// Free disk space: finished or cancelled renders keep only their MP4/record; abandoned uploads (never started, over 1 hour old) are cleared and marked failed.
+replaceOnce(
+  "      if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; }",
+  "      if (j.state === 'rendering') { j.state = 'failed'; j.message = 'The server restarted during rendering. Start this render again.'; }\n      if (j.state === 'done' || j.state === 'cancelled') fs.rmSync(path.join(dir, 'assets'), { recursive: true, force: true });\n      if (j.state === 'uploading' && Date.now() - Number(j.createdAt || 0) > 60 * 60 * 1000) { fs.rmSync(path.join(dir, 'assets'), { recursive: true, force: true }); j.state = 'failed'; j.message = 'The upload was not finished and was cleared to free server space. Start a new render.'; }",
+  'startup cleanup of stale uploads'
+);
+
 fs.writeFileSync(file, source);
 console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
