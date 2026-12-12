@@ -400,3 +400,45 @@ console.log('Added cloud render history and accelerated saved-project media hydr
   fs.writeFileSync(mobilePath2, m2);
   console.log('Added New project button to the Projects sheet.');
 }
+
+// Full-screen export screen: square progress from the top-left corner, percentage, time left and step text.
+{
+  const mobilePathX = path.join(root, 'src/components/MobileStudioView.tsx');
+  let mx = fs.readFileSync(mobilePathX, 'utf8');
+  const hookAnchor = '  const [nameDraft, setNameDraft] = useState(p.projectName);';
+  const overlayAnchor = '        {(p.exporting || p.busy) && (';
+  if (!mx.includes(hookAnchor) || !mx.includes(overlayAnchor)) throw new Error('Export overlay patch: anchors not found.');
+  if (!mx.includes('exportStartRef')) {
+    mx = mx.replace(hookAnchor, hookAnchor + `
+  const exportStartRef = useRef<number | null>(null);
+  if (p.exporting && exportStartRef.current === null) exportStartRef.current = Date.now();
+  if (!p.exporting) exportStartRef.current = null;
+  const exportEtaSec = (() => {
+    const start = exportStartRef.current;
+    if (!start || p.progress < 0.01) return null;
+    const elapsed = (Date.now() - start) / 1000;
+    return Math.max(0, Math.round(elapsed / p.progress - elapsed));
+  })();
+  const fmtEta = (s: number) => (s >= 3600 ? Math.floor(s / 3600) + 'h ' : '') + Math.floor((s % 3600) / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's';`);
+    mx = mx.replace(overlayAnchor, `        {p.exporting && (
+          <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 bg-black/95 px-6 text-white">
+            <div className="relative h-64 w-64">
+              <svg viewBox="0 0 100 100" className="h-full w-full">
+                <rect x="6" y="6" width="88" height="88" rx="4" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="6" />
+                <rect x="6" y="6" width="88" height="88" rx="4" fill="none" stroke="#ffb224" strokeWidth="6" pathLength={100} strokeDasharray={\`\${Math.round(p.progress * 100)} 100\`} />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-4xl font-bold">{Math.round(p.progress * 100)}%</span>
+                <span className="mt-1 text-xs text-[#c9d0db]">{exportEtaSec === null ? 'Estimating time…' : 'About ' + fmtEta(exportEtaSec) + ' left'}</span>
+              </div>
+            </div>
+            <div className="max-w-xs text-center text-sm text-[#c9d0db]">{p.status.text}</div>
+            <div className="text-xs text-[#8d98a8]">Keep this screen open until the export finishes.</div>
+            <button type="button" onClick={p.onCancel} className="rounded-full bg-[#ff7a66] px-6 py-2 font-bold text-black">Cancel</button>
+          </div>
+        )}
+` + overlayAnchor);
+  }
+  fs.writeFileSync(mobilePathX, mx);
+  console.log('Added full-screen export screen with percentage and time left.');
+}
