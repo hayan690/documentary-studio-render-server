@@ -1,27 +1,17 @@
-# Documentary Studio — App and Render Server
+# DocStudio (Documentary Studio for Android)
 
-The existing Documentary Studio editor is served from the same Railway service as its background render API.
+DocStudio is a native Android (Kotlin + Jetpack Compose) documentary video editor rewritten from `hayan690/documentary-studio-render-server`.
 
-## Open the app
+## Features
 
-https://documentary-studio-render-server-production.up.railway.app/
+- **Home & Project Management**: Import media bundles from `.zip`, create empty projects, continue the active sample/saved project, manage Room-persisted local projects, export/import `.avmproj.zip` archives, and restore auto-backups or crash-recovery checkpoints.
+- **Multitrack Timeline**: Fixed-center-playhead scrollable timeline across 6 tracks (Video, Subtitles, Voiceover with waveform, Background Music with waveform, SFX, and Motion Graphics), plus track muting, zoom, clip table view, 60-step Undo/Redo, Copy/Paste, Split, Duplicate, and millisecond-precision timing nudge.
+- **Real-Time Canvas Preview**: Renders 14 transition effects, 12 camera motion presets + custom focus/zoom keyframes + handheld shake, non-destructive color/crop/vignette adjustments, styled/animated/karaoke subtitles, and 8 animated motion graphic templates (including Stickman scenes, charts, counters, schematic route maps, milestone timelines, lower thirds, chapter titles, and callout arrows).
+- **Audio Engine**: 25 locally synthesized documentary SFX and 5 built-in music beds, custom audio file decoding via `MediaCodec`, voiceover auto-ducking, clip normalization, and headroom clipping detection with auto-fix.
+- **Smart Match & Rename**: Numbered prompt matching against filenames, manual prompt/cue pairing, timeline reordering, and ZIP export with `match-report.csv`.
+- **Cloud Render & Offline Export**: Connects directly to the Documentary Studio Render Server (`https://documentary-studio-render-server-production.up.railway.app` or a custom server URL) with cookie session / bearer token support, SHA-256 asset deduplication, job polling, history/retry/delete, and MP4 downloads—plus an offline on-device H.264 + AAC MP4 exporter (`MediaCodec` + `MediaMuxer`).
 
-## Background rendering
+## Notes & Known Limitations
 
-- The main MP4 export sends the project to the server instead of rendering on the Android phone.
-- The server queues and renders the job independently; closing the app after upload finishes does not stop the render.
-- Reopen the app to check the saved job and download the finished MP4.
-- The app uses the same Railway origin for the render API, avoiding the previous cross-origin connection problem.
-- The Railway `RENDER_TOKEN` must be entered once in Export → Render on server. It is stored in the app's local browser storage and is sent in the `X-Token` header.
-- Downloads fetch the MP4 with the authenticated header; the token is not placed in the download URL.
-
-## Current deployment limits
-
-- Authentication is currently in legacy shared-token mode. It does not provide per-user job isolation; do not treat this deployment as a multi-user production service.
-- `DATA_DIR` currently uses temporary storage. Jobs and finished videos can be lost if the service restarts or is redeployed. A persistent volume is required for durable storage.
-- The service is configured with one render worker to limit memory and CPU use.
-- The app, health endpoint, render page, and browser CORS preflight have been checked. A complete end-to-end MP4 render using a real project still needs a user-side test.
-
-## Health check
-
-`GET /api/health` reports server readiness and the active authentication mode.
+- Media picking uses Android's zero-permission Photo Picker and Storage Access Framework (SAF).
+- Server-side AI prompt matching / Freesound search endpoints require server configuration if enabled on a custom render server and are not bundled as local AI models.

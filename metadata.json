@@ -1,0 +1,8 @@
+{
+  "name": "DocStudio",
+  "description": "Documentary video editor with a multitrack timeline, Ken Burns camera motion, animated motion graphics, synthesized SFX, and cloud MP4 rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
