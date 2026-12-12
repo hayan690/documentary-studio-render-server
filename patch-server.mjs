@@ -182,5 +182,30 @@ replaceOnce(
   'startup cleanup of stale uploads'
 );
 
+// Disk sweeper: frees render inputs that are no longer needed, so the volume cannot fill up.
+source += `
+(function sweepRenderInputs() {
+  const DAY = 24 * 3600e3;
+  const run = () => {
+    try {
+      const now = Date.now();
+      for (const id of fs.readdirSync(DATA)) {
+        const dir = path.join(DATA, id);
+        const assets = path.join(dir, 'assets');
+        if (!fs.existsSync(assets)) continue;
+        let meta = {};
+        try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')); } catch (e) {}
+        const age = now - Number(meta.updatedAt || meta.createdAt || 0);
+        const stale = meta.state === 'done'
+          || (meta.state === 'failed' && age > DAY)
+          || (meta.state === 'uploading' && age > 30 * 60e3);
+        if (stale) fs.rmSync(assets, { recursive: true, force: true });
+      }
+    } catch (e) { console.error('Input sweep failed:', e && e.message); }
+  };
+  run();
+  setInterval(run, 10 * 60e3).unref();
+})();
+`;
 fs.writeFileSync(file, source);
 console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
