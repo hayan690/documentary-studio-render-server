@@ -168,5 +168,12 @@ source = source.replace(
   "      return send(res, 200, { id: j.id, title: j.title || 'Untitled video', state: j.state, progress: j.progress, message: j.message, size: j.size || 0, createdAt: j.createdAt || 0, durationMs: j.durationMs || 0, width: j.width || 0, height: j.height || 0, fps: j.fps || 0, queue: queue.indexOf(j.id) + 1 });"
 );
 
+// Repeat uploads (a retried or parallel asset PUT) must not fail the whole render.
+replaceOnce(
+  "      if (fs.existsSync(f)) return send(res, 409, { error: 'This asset name was already uploaded for this job.' });",
+  "      if (fs.existsSync(f)) {\n        if (String(fs.statSync(f).size) === String(req.headers['content-length'])) { req.resume(); return send(res, 200, { ok: true, existing: true }); }\n        fs.rmSync(f, { force: true });\n      }",
+  'duplicate asset upload'
+);
+
 fs.writeFileSync(file, source);
 console.log('Patched actual Firebase-compatible render server with same-origin sessions, owner-scoped history, retry and non-expiring records.');
