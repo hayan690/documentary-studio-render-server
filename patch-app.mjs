@@ -37,6 +37,7 @@ app = app.replace(imageWorkerEnd, "    // Decode fewer images at once on phones 
 const exportMarker = "  const startMp4Export = async () => {\n    if (playing || exporting) return;";
 if (!app.includes(exportMarker)) throw new Error('Could not find main MP4 export handler.');
 // Primary Export stays local on the phone (server render is its own button).
+app = app.replace('const hydrated = await hydrateProjectPayload(payload);', 'const hydrated = await hydrateProjectPayload(payload, (m) => say(m));');
 fs.writeFileSync(appPath, app);
 
 const mobilePath = path.join(root, 'src/components/MobileStudioView.tsx');
@@ -270,7 +271,7 @@ if (!projectDb2.includes('const imageWorkers = Math.min')) {
   const end = projectDb2.indexOf('interface ArchiveManifest', start);
   if (start < 0 || end < 0) throw new Error('Saved-project hydration function not found.');
   const optimized = [
-    'export async function hydrateProjectPayload(payload: SavedProjectPayload): Promise<{',
+    'export async function hydrateProjectPayload(payload: SavedProjectPayload, onProgress?: (message: string) => void): Promise<{',
     '  images: ImageAsset[];',
     '  voiceAsset: AudioAsset | null;',
     '  musicAsset: AudioAsset | null;',
@@ -279,7 +280,10 @@ if (!projectDb2.includes('const imageWorkers = Math.min')) {
     '  const images = new Array<ImageAsset>(payload.images.length);',
     '  let imageCursor = 0;',
     '  const isPhone = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);',
-    '  const imageWorkers = Math.min(isPhone ? 3 : 5, payload.images.length);',
+    '  const imageWorkers = Math.min(isPhone ? 2 : 5, payload.images.length);',
+    '  const total = payload.images.length;',
+    '  let done = 0;',
+    '  onProgress?.("Loading " + total + " images…");',
     '  const imageWorker = async () => {',
     '    while (true) {',
     '      const index = imageCursor++;',
@@ -289,6 +293,8 @@ if (!projectDb2.includes('const imageWorkers = Math.min')) {
     '      loaded.prompt = item.prompt; loaded.cue = item.cue; loaded.conf = item.conf;',
     '      loaded.reason = item.reason; loaded.by = item.by;',
     '      images[index] = loaded;',
+    '      done++;',
+    '      if (done % 10 === 0 || done === total) onProgress?.("Loading images " + done + " of " + total + " (" + Math.round((done / total) * 100) + "%)…");',
     '    }',
     '  };',
     '  const audioPromise = Promise.all([',
@@ -296,7 +302,9 @@ if (!projectDb2.includes('const imageWorkers = Math.min')) {
     '    payload.music ? createAudioAsset(payload.music.file, payload.music.name, payload.music.id) : Promise.resolve(null)',
     '  ]);',
     '  await Promise.all(Array.from({ length: imageWorkers }, () => imageWorker()));',
+    '  onProgress?.("Loading voiceover and music…");',
     '  const [voiceAsset, musicAsset] = await audioPromise;',
+    '  onProgress?.("Loading sound effects…");',
     '  const customSfx: Record<string, { file: Blob; buf: AudioBuffer; meta?: SfxMetadata }> = {};',
     '  const sfxItems = payload.customSfx || []; let sfxCursor = 0;',
     '  const sfxWorker = async () => {',
