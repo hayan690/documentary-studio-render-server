@@ -326,3 +326,19 @@ if (!projectDb2.includes('const imageWorkers = Math.min')) {
 fs.writeFileSync(projectDbPath2, projectDb2);
 
 console.log('Added cloud render history and accelerated saved-project media hydration; upload logic unchanged.');
+
+// ROOT CAUSE FIX (Session failed: 404 / Render job or session not found):
+// The in-page API shim answered every unknown /api/* request with 404 "Not available in this build",
+// so /api/session and /api/render/jobs never reached the real render server. Pass them through instead.
+{
+  const shimPath = path.join(root, 'shim/runtime.ts');
+  let shim = fs.readFileSync(shimPath, 'utf8');
+  const before = "    return json(404, { error: 'Not available in this build.' });";
+  if (shim.includes(before)) {
+    shim = shim.replace(before, '    return realFetch(input, init);');
+    fs.writeFileSync(shimPath, shim);
+    console.log('Fixed in-page API shim: unknown /api routes now reach the render server.');
+  } else if (!shim.includes('return realFetch(input, init);\n  } catch')) {
+    throw new Error('API shim catch-all not found; refusing unsafe partial patch.');
+  }
+}
