@@ -377,6 +377,15 @@ object FrameRenderer {
         return bmp
     }
 
+    fun renderSampleSlideBitmap(sampleIdx: Int, title: String, width: Int, height: Int): Bitmap {
+        val w = width.coerceIn(320, 1920)
+        val h = height.coerceIn(240, 1920)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawSampleSlideCard(canvas, w.toFloat(), h.toFloat(), sampleIdx, title, scale = 1f, alpha = 1f)
+        return bmp
+    }
+
     private fun drawSubtitleOverlay(
         canvas: Canvas,
         w: Float,
