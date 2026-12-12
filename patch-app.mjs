@@ -342,3 +342,61 @@ console.log('Added cloud render history and accelerated saved-project media hydr
     throw new Error('API shim catch-all not found; refusing unsafe partial patch.');
   }
 }
+
+// New project: one tap creates a named, auto-saved project and opens the editor (no name prompt, no forced upload sheet).
+{
+  const appPath2 = path.join(root, 'src/App.tsx');
+  const mobilePath = path.join(root, 'src/components/MobileStudioView.tsx');
+  let a = fs.readFileSync(appPath2, 'utf8');
+  let m = fs.readFileSync(mobilePath, 'utf8');
+  const need = (src, anchor, label) => { if (!src.includes(anchor)) throw new Error('New-project patch: anchor not found: ' + label); };
+  need(a, '  // Project Load / Restore / Backup / Export / Import', 'project section marker');
+  need(a, '            onManualSaveProject={handleManualSaveProject}', 'MobileStudioView manual-save prop');
+  need(m, '  onManualSaveProject: () => void;', 'MobileStudioView props');
+  need(m, "              setScreen('editor');\n              setSheet('media');", 'New project button handler');
+
+  a = a.replace('  // Project Load / Restore / Backup / Export / Import', `  // Mobile "New project": creates a named project immediately and auto-saves it.
+  const handleNewProjectMobile = async () => {
+    haltActiveTask();
+    try {
+      const existing = await listProjectsFromDb();
+      const fresh: SavedProjectPayload = {
+        id: makeProjectId(),
+        name: 'Project ' + (existing.length + 1),
+        sample: false,
+        promptsText: '',
+        style: styleRef.current,
+        timeline: createEmptyTimelineSnapshot(),
+        images: [],
+        voice: null,
+        music: null,
+        customSfx: [],
+      };
+      await saveProjectToDb(fresh);
+      await loadPayloadIntoStudio(fresh, 'New project "' + fresh.name + '" created. It saves automatically.');
+      await refreshProjectLists(fresh.id);
+    } catch (error) {
+      say(error instanceof Error ? error.message : 'Could not create a project.', true);
+    }
+  };
+
+  // Project Load / Restore / Backup / Export / Import`);
+  a = a.replace('            onManualSaveProject={handleManualSaveProject}', '            onManualSaveProject={handleManualSaveProject}\n            onNewProject={handleNewProjectMobile}');
+  fs.writeFileSync(appPath2, a);
+
+  m = m.replace('  onManualSaveProject: () => void;', '  onManualSaveProject: () => void;\n  onNewProject: () => void;');
+  m = m.replace("              setScreen('editor');\n              setSheet('media');", "              p.onNewProject();\n              setScreen('editor');\n              setSheet(null);");
+  fs.writeFileSync(mobilePath, m);
+  console.log('Added one-tap New project (named, auto-saved, opens editor).');
+}
+
+// Add a visible "New project" button inside the Projects sheet (no name needed).
+{
+  const mobilePath2 = path.join(root, 'src/components/MobileStudioView.tsx');
+  let m2 = fs.readFileSync(mobilePath2, 'utf8');
+  const anchor = '            <button type="button" onClick={p.onManualSaveProject} className=';
+  if (!m2.includes(anchor)) throw new Error('New-project patch: Projects sheet anchor not found.');
+  m2 = m2.replace(anchor, '            <button type="button" onClick={() => { p.onNewProject(); setSheet(null); }} className="flex items-center justify-center gap-2 rounded-xl bg-[#ffb224] py-3 text-sm font-bold text-[#1a1200]">\n              New project\n            </button>\n' + anchor);
+  fs.writeFileSync(mobilePath2, m2);
+  console.log('Added New project button to the Projects sheet.');
+}
